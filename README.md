@@ -166,6 +166,28 @@ true` turns that fallback into a failure, which is the right setting for any
 repo whose `push` workflows matter; `scripts/rollout.sh` writes new callers
 that way.
 
+#### Lurking-Walrus: the automation App instead of the PAT
+
+In the Lurking-Walrus org both auto-merge workflows prefer an installation
+token from the org's `lurking-walrus-automation` GitHub App. A caller opts in
+by passing one more secret by name:
+
+```yaml
+    secrets:
+      AUTOMERGE_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
+      AUTOMATION_APP_PRIVATE_KEY: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
+```
+
+When that secret and the org variable `AUTOMATION_APP_CLIENT_ID` are both set,
+the job mints a one-hour token for the caller's repository only (Contents,
+Pull requests, Workflows: write; plus Checks and Commit statuses: read for the
+Dependabot wait) and merges with it. Either missing, it uses `AUTOMERGE_TOKEN`
+as before, so passing the line early is harmless. The key is both an org
+Actions secret and an org Dependabot secret under the same name, so neither
+workflow needs a per-repo secret. The design, the owner's setup steps and the
+cut-over order live in Lurking-Walrus/.github-private
+`docs/GITHUB-AUTOMATION-APP.md`.
+
 Do **not** pass `secrets: inherit`; pass `AUTOMERGE_TOKEN` by name. Inheriting
 would hand the called workflow every secret in the calling repo for no benefit
 — and the Semgrep step in `ci.yml` flags it as an ERROR-severity finding, which
