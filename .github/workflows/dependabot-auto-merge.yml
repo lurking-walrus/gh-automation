@@ -3,6 +3,15 @@ name: Dependabot auto-merge (reusable)
 # Reusable workflow: auto-merges Dependabot PRs -- patch, minor and major --
 # once the calling repo's required status checks pass. Call it from a repo with:
 #
+#   on:
+#     pull_request:
+#     workflow_run:                  # wait-mode: event (the default); see below
+#       workflows: [CI]              # every workflow that reports a required check
+#       types: [completed]
+#   permissions:
+#     contents: write
+#     pull-requests: write
+#     actions: write                 # the workflow_run job re-runs the pull_request run
 #   jobs:
 #     automerge:
 #       uses: lurking-walrus/gh-automation/.github/workflows/dependabot-auto-merge.yml@v1
@@ -48,7 +57,7 @@ name: Dependabot auto-merge (reusable)
 # other, auto-merge seconds apart, and combine textually clean into a lockfile
 # with a duplicate key (kornsour/design-system #137/#138). So instead of
 # handing the merge to GitHub with `gh pr merge --auto`, this workflow:
-#   1. waits (job `auto-merge`) until the PR's required checks have passed;
+#   1. checks (job `auto-merge`) that the PR's required checks have passed;
 #   2. takes a per-repository lock (job `merge`: a concurrency group keyed on
 #      github.repository, queued, never cancel-in-progress), so only one
 #      Dependabot merge per repo is in flight at a time;
@@ -58,8 +67,22 @@ name: Dependabot auto-merge (reusable)
 #   4. merges only if that passes -- pinned with --match-head-commit -- and
 #      otherwise comments on the PR why and fails.
 # Cost: the re-check is seconds (a strict parse; no installs, no CI rerun).
-# The wait in step 1 idles a runner while the PR's own CI runs (free minutes
-# on public repos and on the self-hosted fleet).
+#
+# NO RUNNER WAITS FOR CI (wait-mode: event, the default; .github-private#437).
+# Step 1 used to poll for up to an hour, holding a runner while the PR's own CI
+# ran (child-rights: p50 18 min, p90 52 min per PR). Now it reads the PR once:
+# green -> step 2; still pending -> it exits, and the caller's
+# `on: workflow_run: types: [completed]` trigger brings it back. When a listed
+# CI workflow completes on a Dependabot branch, job `retrigger` (seconds) waits
+# for any in-flight run of this check, then re-runs the PR's `pull_request` run
+# of this workflow, which reads the PR again with its original event payload
+# (so dependabot/fetch-metadata still works). The last required workflow to
+# finish therefore triggers the merge. The caller must list, under
+# `workflow_run.workflows`, every workflow that reports a required check; a
+# required check from outside Actions does not raise `workflow_run`, so if it
+# finishes last the PR waits for the next push or a manual re-run (fail-safe).
+# `wait-mode: poll` restores the old polling wait (bounded by
+# wait-timeout-minutes) for a caller that cannot list its workflows.
 #
 # GitHub keeps at most ONE pending run per concurrency group: if three PRs
 # reach step 2 within one merge's few seconds, the older pending one is
@@ -95,8 +118,12 @@ on:
         description: "Ecosystems for the pre-merge re-check: 'auto' or a comma list of pnpm,npm,uv (same meaning as in lockfile-guard.yml)"
         type: string
         default: "auto"
+      wait-mode:
+        description: "event (default): read the PR's checks once and exit if they are pending; the caller's `workflow_run` trigger re-runs this when CI completes. poll: hold a runner and poll, up to wait-timeout-minutes."
+        type: string
+        default: event
       wait-timeout-minutes:
-        description: "How long to wait for the PR's required checks before giving up (the PR is then left open; re-run to retry)"
+        description: "wait-mode: poll only. How long to wait for the PR's required checks before giving up (the PR is then left open; re-run to retry)"
         type: number
         default: 60
       tooling-ref:
@@ -120,8 +147,60 @@ permissions:
 # could run arbitrary code on the runner, so public callers always get
 # GitHub-hosted regardless of the var.
 jobs:
+  # wait-mode: event. A CI workflow the caller lists under `on.workflow_run`
+  # finished on a Dependabot branch: re-run this PR's `pull_request` run of the
+  # calling workflow, so `auto-merge` reads the checks again. Nothing here
+  # checks out or runs PR code; it only calls the Actions API. A workflow_run
+  # run has write tokens and the repo's secrets even for a Dependabot head, so
+  # this job uses nothing but GITHUB_TOKEN with actions: write.
+  retrigger:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/') &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion != 'skipped'
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER == 'true' && github.event.repository.private && '["self-hosted","Linux"]' || '["ubuntu-latest"]') }}
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    # One re-run per head at a time: a second CI completion waits here (GitHub
+    # keeps the newest pending one, which is all that is needed).
+    concurrency:
+      group: dependabot-auto-merge-retrigger-${{ github.repository }}-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
+    steps:
+      - name: Re-run the PR's auto-merge check
+        id: retrigger
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          TRIGGER: ${{ github.event.workflow_run.name }}
+          CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: |
+          set -euo pipefail
+          caller="${CALLER_WORKFLOW_REF#*/*/}"; caller="${caller%%@*}"; caller="${caller##*/}"
+          # The pull_request run of this same workflow for the PR head. If it is
+          # still running (CI finished first), wait for it, briefly: a re-run
+          # can only start from a completed run.
+          id=""; status=""
+          for _ in $(seq 1 "${RETRIGGER_POLLS:-18}"); do
+            IFS=$'\t' read -r id status < <(gh run list -R "$GITHUB_REPOSITORY" --workflow "$caller" \
+              --event pull_request --commit "$HEAD_SHA" --limit 1 --json databaseId,status \
+              -q '.[0] | [.databaseId, .status] | @tsv' || true) || true
+            if [ -z "${id:-}" ]; then
+              echo "::notice::No pull_request run of ${caller} for ${HEAD_SHA::7}; nothing to re-run."; exit 0
+            fi
+            if [ "$status" = completed ]; then
+              gh run rerun -R "$GITHUB_REPOSITORY" "$id"
+              echo "${TRIGGER} finished on ${HEAD_SHA::7}: re-ran ${caller} run ${id}."; exit 0
+            fi
+            sleep "${POLL_SECONDS:-10}"
+          done
+          echo "::warning::${caller} run ${id} is still ${status}; not re-running. The next CI completion, a push or a manual re-run retries."
+
   auto-merge:
-    if: github.actor == 'dependabot[bot]'
+    if: github.event_name != 'workflow_run' && github.actor == 'dependabot[bot]'
     runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER == 'true' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
     # A newer push to the same PR supersedes this run's wait.
     concurrency:
@@ -223,8 +302,9 @@ jobs:
           MERGE_METHOD: ${{ inputs.merge-method }}
           GH_TOKEN: ${{ steps.app.outputs.token || secrets.AUTOMERGE_TOKEN || secrets.GITHUB_TOKEN }}
 
-      # Re-check path: wait here (not in the serialized job) until the
-      # required checks are green, then hand over to `merge`.
+      # Re-check path: read the required checks here (not in the serialized
+      # job). Green: hand over to `merge`. Pending: wait-mode event exits (the
+      # caller's workflow_run trigger re-runs this); wait-mode poll waits.
       - name: Wait for required checks
         id: wait
         if: steps.policy.outputs.eligible == 'true' && inputs.recheck-before-merge
@@ -232,10 +312,22 @@ jobs:
           PR_URL: ${{ github.event.pull_request.html_url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           TIMEOUT_MINUTES: ${{ inputs.wait-timeout-minutes }}
+          WAIT_MODE: ${{ inputs.wait-mode }}
           GH_TOKEN: ${{ steps.app.outputs.token || secrets.AUTOMERGE_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           echo "ready=false" >> "$GITHUB_OUTPUT"
+          case "${WAIT_MODE:-event}" in
+            event) TIMEOUT_MINUTES=2 ;;  # only for settling and transient API errors
+            poll) ;;
+            *) echo "::error::wait-mode must be event or poll (got '$WAIT_MODE')"; exit 1 ;;
+          esac
+          pending() {
+            if [ "${WAIT_MODE:-event}" = event ]; then
+              echo "::notice::Required checks are still running (mergeStateStatus=$mss). No runner waits for them: the caller's workflow_run trigger re-runs this check when CI completes."
+              exit 0
+            fi
+          }
           # An auto-merge enabled by an older version of this workflow would
           # let GitHub merge outside the lock, unchecked. Take it back.
           if [ "$(gh pr view "$PR_URL" --json autoMergeRequest -q '.autoMergeRequest != null')" = true ]; then
@@ -270,7 +362,7 @@ jobs:
             case ",$checks," in
               *,fail,*|*,cancel,*)
                 echo "::notice::A required check failed; not merging. A new push re-runs this."; exit 0 ;;
-              *,pending,*|,,) blocked_green=0 ;;
+              *,pending,*|,,) blocked_green=0; pending ;;
               *)
                 # Required checks green (or none) yet still BLOCKED: reviews,
                 # or another rule. Give mergeStateStatus a few polls to settle.

@@ -105,10 +105,17 @@ name: Dependabot auto-merge
 
 on:
   pull_request:
+  # No runner waits for CI: when one of these finishes on a Dependabot branch,
+  # the reusable workflow re-runs this PR's check. List EVERY workflow that
+  # reports a required check (the workflow \`name:\`s, not file names).
+  workflow_run:
+    workflows: [CI, Lockfile]
+    types: [completed]
 
 permissions:
   contents: write
   pull-requests: write
+  actions: write # the workflow_run path re-runs the pull_request run
 
 jobs:
   automerge:
