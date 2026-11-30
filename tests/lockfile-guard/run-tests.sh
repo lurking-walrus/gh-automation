@@ -310,7 +310,7 @@ case "$*" in
 esac
 GH
 chmod +x "$stub/gh"
-# wait_case <name> <expect ready> <auto> <checks> <views...>
+# wait_case <name> <expect ready> <auto> <checks> <views...>  (WAIT_MODE: poll unless set)
 wait_case() {
   local name="$1" expect="$2" auto="$3" checks="$4"; shift 4
   local s; s="$(mktemp -d "$work/stub.XXXXXX")"
@@ -318,7 +318,7 @@ wait_case() {
   printf '%s\n' "$@" | sed 's/ /\t/g' >"$s/views"; : >"$s/calls"
   : >"$s/out"
   if ! STUB="$s" PATH="$stub:$PATH" GITHUB_OUTPUT="$s/out" PR_URL=https://example.invalid/pr/1 \
-       HEAD_SHA=abc TIMEOUT_MINUTES=1 POLL_SECONDS=0 bash "$work/step-wait.sh" >"$s/log" 2>&1; then
+       HEAD_SHA=abc TIMEOUT_MINUTES=1 POLL_SECONDS=0 WAIT_MODE="${WAIT_MODE:-poll}" bash "$work/step-wait.sh" >"$s/log" 2>&1; then
     fail=$((fail + 1)); printf 'FAIL  %s (step errored)\n' "$name"; sed 's/^/        | /' "$s/log"; return
   fi
   local got; got="$(sed -n 's/^ready=//p' "$s/out" | tail -n1)"
@@ -338,6 +338,56 @@ wait_case "wait: conflicts -> not ready" false false "" "OPEN DIRTY abc"
 wait_case "wait: a transient empty/failed gh read is retried -> ready" true false "" "" "OPEN CLEAN abc"
 wait_case "wait: legacy GitHub auto-merge is disabled first" true true "" "OPEN CLEAN abc"
 ok_if "wait: ...via gh pr merge --disable-auto" grep -q -- "pr merge --disable-auto" "$WAIT_CALLS"
+
+# wait-mode: event (the default) never holds a runner while CI runs.
+WAIT_MODE=event wait_case "event: green immediately -> ready" true false "" "OPEN CLEAN abc"
+WAIT_MODE=event wait_case "event: required checks pending -> exits at once, not ready" false false "pending" "OPEN BLOCKED abc" "OPEN CLEAN abc"
+ok_if "event: ...after a single read of the PR" test "$(grep -c '^pr view .*mergeStateStatus' "$WAIT_CALLS")" -eq 1
+WAIT_MODE=event wait_case "event: checks unreadable while BLOCKED -> exits, not ready" false false "" "OPEN BLOCKED abc" "OPEN CLEAN abc"
+WAIT_MODE=event wait_case "event: a required check failed -> not ready" false false "fail" "OPEN BLOCKED abc"
+WAIT_MODE=event wait_case "event: green but mergeStateStatus settling -> ready" true false "pass" "OPEN BLOCKED abc" "OPEN CLEAN abc"
+WAIT_MODE=event wait_case "event: green checks but blocked (review) -> gives up, not ready" false false "pass" "OPEN BLOCKED abc"
+WAIT_MODE=event wait_case "event: PR head moved -> not ready" false false "" "OPEN CLEAN def"
+
+echo "== workflow_run retrigger (stubbed gh) =="
+"$extract_py" - "$automerge" "$work/step-retrigger.sh" <<'PY'
+import sys
+import yaml
+wf = yaml.safe_load(open(sys.argv[1]))
+step = next(s for s in wf["jobs"]["retrigger"]["steps"] if s.get("id") == "retrigger")
+open(sys.argv[2], "w").write(step["run"])
+PY
+rstub="$work/rstub-bin"; mkdir -p "$rstub"
+# Fake gh: `run list` pops the next line of $STUB/runs ("ID<TAB>status", or empty).
+cat >"$rstub/gh" <<'GH'
+#!/usr/bin/env bash
+echo "$*" >>"$STUB/calls"
+case "$*" in
+  "run list"*) head -n1 "$STUB/runs"; [ "$(wc -l <"$STUB/runs")" -le 1 ] || sed -i.bak 1d "$STUB/runs" ;;
+  "run rerun"*) ;;
+  *) echo "unexpected gh $*" >&2; exit 99 ;;
+esac
+GH
+chmod +x "$rstub/gh"
+# retrigger_case <name> <expect rerun: yes|no> <runs...>
+retrigger_case() {
+  local name="$1" expect="$2"; shift 2
+  local s; s="$(mktemp -d "$work/rstub.XXXXXX")"
+  printf '%s\n' "$@" | sed 's/ /\t/g' >"$s/runs"; : >"$s/calls"
+  if ! STUB="$s" PATH="$rstub:$PATH" GITHUB_REPOSITORY=o/r HEAD_SHA=abcdef1234 TRIGGER=CI \
+       CALLER_WORKFLOW_REF="o/r/.github/workflows/dependabot-auto-merge.yml@refs/heads/main" \
+       RETRIGGER_POLLS=3 POLL_SECONDS=0 bash "$work/step-retrigger.sh" >"$s/log" 2>&1; then
+    fail=$((fail + 1)); printf 'FAIL  %s (step errored)\n' "$name"; sed 's/^/        | /' "$s/log"; return
+  fi
+  local got=no; grep -q '^run rerun -R o/r 42$' "$s/calls" && got=yes
+  if [ "$got" = "$expect" ] && grep -q -- '--workflow dependabot-auto-merge.yml --event pull_request --commit abcdef1234' "$s/calls"; then
+    pass=$((pass + 1)); printf 'ok    %s\n' "$name"
+  else fail=$((fail + 1)); printf 'FAIL  %s (rerun=%s, want %s)\n' "$name" "$got" "$expect"; sed 's/^/        | /' "$s/calls" "$s/log"; fi
+}
+retrigger_case "retrigger: completed run -> re-run it" yes "42 completed"
+retrigger_case "retrigger: run still in progress, then completed -> re-run it" yes "42 in_progress" "42 completed"
+retrigger_case "retrigger: no pull_request run -> nothing" no ""
+retrigger_case "retrigger: run never completes -> gives up without re-running" no "42 in_progress"
 
 echo "== workflow wiring =="
 wiring() { "$extract_py" - "$workflow" "$automerge" <<'PY'
@@ -375,6 +425,16 @@ inputs = on(am)["workflow_call"]["inputs"]
 for old in ("merge-method", "merge-majors", "require-token"):
     need(old in inputs, f"input {old} was removed (breaks callers)")
 need(inputs["recheck-before-merge"]["default"] is True, "recheck-before-merge must default to true")
+need(inputs["wait-mode"]["default"] == "event", "wait-mode must default to event (no runner waits for CI)")
+need("github.event_name != 'workflow_run'" in am["jobs"]["auto-merge"]["if"], "auto-merge must not run on workflow_run events")
+rt = am["jobs"]["retrigger"]
+for frag in ("github.event_name == 'workflow_run'", "workflow_run.actor.login == 'dependabot[bot]'",
+             "head_repository.full_name == github.repository"):
+    need(frag in rt["if"], f"retrigger if: missing {frag}")
+need(rt.get("permissions") == {"actions": "write"}, "retrigger must hold only actions: write")
+need("github.repository" in str(rt.get("concurrency", {}).get("group", "")), "retrigger concurrency group must include github.repository")
+need(int(rt.get("timeout-minutes", 999)) <= 5, "retrigger must be short (timeout-minutes <= 5)")
+need(not any("actions/checkout" in str(s.get("uses", "")) for s in rt["steps"]), "retrigger must never check out code")
 
 # The tooling step is shared text; keep the two copies identical.
 def block(path):

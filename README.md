@@ -109,9 +109,20 @@ merge is made with `GITHUB_TOKEN` and triggers no push workflows on main; with
 Auto-merges Dependabot PRs — patch, minor **and major** — once the calling
 repo's required status checks pass: green CI is the whole gate. A caller can
 hold majors for manual review with `merge-majors: false`. By default it does
-not hand the merge to GitHub's auto-merge: it waits for the required checks,
-then merges itself under a per-repo lock after re-checking the lockfile
-against the current base — see [The lockfile merge race](#the-lockfile-merge-race).
+not hand the merge to GitHub's auto-merge: once the required checks are green
+it merges itself under a per-repo lock after re-checking the lockfile against
+the current base — see [The lockfile merge race](#the-lockfile-merge-race).
+
+**No runner waits for CI** (`wait-mode: event`, the default). The PR's check
+reads the required checks once and exits if they are still running. The
+caller's `workflow_run` trigger brings it back: when a listed CI workflow
+completes on a Dependabot branch, a seconds-long job re-runs the PR's
+`pull_request` run of this workflow, which reads the checks again. List every
+workflow that reports a required check under `workflow_run.workflows` (their
+`name:`s). A required check from outside Actions raises no `workflow_run`; if
+it finishes last, the PR waits for the next push or a manual re-run.
+`wait-mode: poll` restores the old wait, which holds a runner for up to
+`wait-timeout-minutes`.
 Call it:
 
 ```yaml
@@ -119,9 +130,13 @@ Call it:
 name: Dependabot auto-merge
 on:
   pull_request:
+  workflow_run:
+    workflows: [CI, Lockfile]   # every workflow that reports a required check
+    types: [completed]
 permissions:
   contents: write
   pull-requests: write
+  actions: write                # the workflow_run path re-runs the pull_request run
 jobs:
   automerge:
     uses: lurking-walrus/gh-automation/.github/workflows/dependabot-auto-merge.yml@v1
@@ -131,7 +146,8 @@ jobs:
       # recheck-before-merge: true   # default; false = legacy `gh pr merge --auto`
       # working-directory: "."       # where the lockfile lives (pre-merge re-check)
       # ecosystems: auto             # as in lockfile-guard.yml
-      # wait-timeout-minutes: 60     # how long to wait for required checks
+      # wait-mode: event             # default; poll = hold a runner while CI runs
+      # wait-timeout-minutes: 60     # wait-mode: poll only
     secrets:
       AUTOMERGE_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
 ```
@@ -285,7 +301,9 @@ date", GitHub will merge a green PR into a base that has moved since.
 **Control 1 — serialize and re-check immediately before merging**
 (`dependabot-auto-merge.yml`, on by default):
 
-1. The `auto-merge` job waits until the PR's required checks have passed.
+1. The `auto-merge` job proceeds only once the PR's required checks have
+   passed. It does not wait for them: a pending PR is re-evaluated when its CI
+   completes (`workflow_run`, see above).
 2. The `merge` job takes a per-repo lock: `concurrency: dependabot-auto-merge-${{ github.repository }}`,
    `cancel-in-progress: false`, so Dependabot merges in one repo happen one at
    a time. (The key includes `github.repository` because inside a reusable
