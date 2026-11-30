@@ -55,7 +55,7 @@ jobs:
           set -euo pipefail
           npm install --prefix "$RUNNER_TEMP/pnpm" pnpm@10 --no-audit --no-fund --ignore-scripts --loglevel=error
           echo "$RUNNER_TEMP/pnpm/node_modules/.bin" >> "$GITHUB_PATH"
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - name: Run guard tests
         env:
           REQUIRE_ALL: "1"

@@ -221,7 +221,7 @@ jobs:
 
       - name: Install uv
         if: ${{ !inputs.strict-only && steps.detect.outputs.uv == 'true' }}
-        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       - name: uv — lockfile up to date
         id: uv-check
