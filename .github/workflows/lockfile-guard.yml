@@ -38,8 +38,8 @@ name: Lockfile guard (reusable)
 #         strict-only: true
 #
 # A push run only happens if the merge was made by a real identity — merges
-# enabled/performed with GITHUB_TOKEN start no workflows. See AUTOMERGE_TOKEN
-# in dependabot-auto-merge.yml.
+# enabled/performed with GITHUB_TOKEN start no workflows. See "WHICH TOKEN
+# MERGES MATTERS" in dependabot-auto-merge.yml.
 #
 # There is deliberately NO actor condition anywhere: Dependabot PRs are the
 # main source of lockfile corruption and are checked exactly like any other.

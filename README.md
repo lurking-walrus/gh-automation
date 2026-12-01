@@ -93,16 +93,17 @@ jobs:
     with:
       require-token: true   # set where push workflows deploy or publish
     secrets:
-      AUTOMERGE_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
+      AUTOMATION_APP_PRIVATE_KEY: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
 ```
 
 The repo also needs **Allow auto-merge** and **Always suggest updating pull
 request branches** turned on (`gh api -X PATCH repos/OWNER/REPO -F
 allow_auto_merge=true -F allow_update_branch=true`).
 
-`AUTOMERGE_TOKEN` here is an **Actions** secret (the Dependabot workflow's is a
-Dependabot secret; a repo that wants both stores the PAT twice). Without it the
-merge is made with `GITHUB_TOKEN` and triggers no push workflows on main; with
+`AUTOMATION_APP_PRIVATE_KEY` here is the org **Actions** secret (the Dependabot
+workflow reads the org Dependabot secret of the same name); see
+[the automation App](#lurking-walrus-the-automation-app). Without it the merge
+is made with `GITHUB_TOKEN` and triggers no push workflows on main; with
 `require-token: true` the job fails instead and the PR waits for a hand merge.
 
 ### `dependabot-auto-merge.yml`
@@ -149,62 +150,48 @@ jobs:
       # wait-mode: event             # default; poll = hold a runner while CI runs
       # wait-timeout-minutes: 60     # wait-mode: poll only
     secrets:
-      AUTOMERGE_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
+      AUTOMATION_APP_PRIVATE_KEY: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
 ```
 
-**Which token merges decides whether anything runs after the merge.** The
-workflow merges with `AUTOMERGE_TOKEN` when it is set (in legacy mode GitHub
-merges on behalf of whoever enabled auto-merge), and events caused by
-`GITHUB_TOKEN` never start workflow runs. A merge made with `GITHUB_TOKEN`
-therefore lands on `main` without triggering
-that repo's `push` workflows: no CI run on `main`, no Pages deploy, no image
-publish, no release. `AUTOMERGE_TOKEN` fixes that by attributing the merge to a
-real identity. One-time setup per consuming repo:
+**Which token merges decides whether anything runs after the merge.** Events
+caused by `GITHUB_TOKEN` never start workflow runs, so a merge made with
+`GITHUB_TOKEN` lands on `main` without triggering that repo's `push`
+workflows: no CI run on `main`, no Pages deploy, no image publish, no release.
+Both auto-merge workflows therefore merge with the automation App's token
+(below), which attributes the merge to the App's bot and starts push workflows
+normally.
 
-1. Create a **fine-grained personal access token** (Settings → Developer
-   settings → Personal access tokens → Fine-grained) scoped to the consuming
-   repos, with repository permissions **Contents: read and write**, **Pull
-   requests: read and write** and **Workflows: read and write** (needed because
-   Dependabot PRs often edit `.github/workflows/*.yml`). A GitHub App
-   installation token with the same permissions also works.
-2. Store it as a **Dependabot secret** — not an Actions secret. The caller
-   runs as `dependabot[bot]`, which can only read Dependabot secrets:
+Without the App the workflow falls back to `GITHUB_TOKEN` and logs a warning
+(`Running with GITHUB_TOKEN (no automation App)`, and again at merge time) —
+nothing runs on `main` afterwards, including the lockfile backstop.
+`require-token: true` turns that fallback into a failure, which is the right
+setting for any repo whose `push` workflows matter; `scripts/rollout.sh`
+writes new callers that way.
 
-   ```bash
-   gh secret set AUTOMERGE_TOKEN --app dependabot -R lurking-walrus/<repo>
-   ```
+#### Lurking-Walrus: the automation App
 
-Without the secret the workflow falls back to `GITHUB_TOKEN` and logs a
-warning (`Running with GITHUB_TOKEN (no AUTOMERGE_TOKEN)`, and again at merge
-time), so callers that predate it keep merging as before — but nothing runs
-on `main` afterwards, including the lockfile backstop. `require-token:
-true` turns that fallback into a failure, which is the right setting for any
-repo whose `push` workflows matter; `scripts/rollout.sh` writes new callers
-that way.
-
-#### Lurking-Walrus: the automation App instead of the PAT
-
-In the Lurking-Walrus org both auto-merge workflows prefer an installation
-token from the org's `lurking-walrus-automation` GitHub App. A caller opts in
-by passing one more secret by name:
+Both auto-merge workflows use an installation token from the org's
+`lurking-walrus-org-automation` GitHub App. A caller passes its key by name:
 
 ```yaml
     secrets:
-      AUTOMERGE_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
       AUTOMATION_APP_PRIVATE_KEY: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
 ```
 
 When that secret and the org variable `AUTOMATION_APP_CLIENT_ID` are both set,
 the job mints a one-hour token for the caller's repository only (Contents,
 Pull requests, Workflows: write; plus Checks and Commit statuses: read for the
-Dependabot wait) and merges with it. Either missing, it uses `AUTOMERGE_TOKEN`
-as before, so passing the line early is harmless. The key is both an org
-Actions secret and an org Dependabot secret under the same name, so neither
-workflow needs a per-repo secret. The design, the owner's setup steps and the
-cut-over order live in Lurking-Walrus/.github-private
-`docs/GITHUB-AUTOMATION-APP.md`.
+Dependabot wait) and merges with it. The key is both an org Actions secret and
+an org Dependabot secret under the same name, so neither workflow needs a
+per-repo secret. The design and the owner's setup steps live in
+Lurking-Walrus/.github-private `docs/GITHUB-AUTOMATION-APP.md`.
 
-Do **not** pass `secrets: inherit`; pass `AUTOMERGE_TOKEN` by name. Inheriting
+The `AUTOMERGE_TOKEN` personal access token these workflows used to fall back
+to is no longer read (Lurking-Walrus/.github-private#368). The secret input is
+still declared, so a caller that passes it keeps validating; remove it from
+callers.
+
+Do **not** pass `secrets: inherit`; pass `AUTOMATION_APP_PRIVATE_KEY` by name. Inheriting
 would hand the called workflow every secret in the calling repo for no benefit
 — and the Semgrep step in `ci.yml` flags it as an ERROR-severity finding, which
 blocks the caller's build.
@@ -346,9 +333,9 @@ jobs:
 It turns `main` red the moment a corrupted lockfile lands instead of when the
 next unrelated PR's install fails. **It only runs if the merge was made by a
 real identity**: merges made (or auto-merge enabled) with `GITHUB_TOKEN` start
-no workflows. So the auto-merge caller must pass `AUTOMERGE_TOKEN` — a
-fine-grained PAT or a GitHub App token, stored as a *Dependabot* secret — and
-should set `require-token: true`. Without it the workflow logs a warning on
+no workflows. So the auto-merge caller must pass `AUTOMATION_APP_PRIVATE_KEY`
+(a *Dependabot* secret; see [the automation App](#lurking-walrus-the-automation-app))
+and should set `require-token: true`. Without it the workflow logs a warning on
 every run saying the backstop will not fire.
 
 **Cost.** The pre-merge re-check and the backstop are each a strict parse —
@@ -406,10 +393,10 @@ per GitHub's personal-account model:
   `.github/workflows/lockfile.yml`)
 - `.github/dependabot.yml`
 - `allow_auto_merge` enabled on the repo
-- an `AUTOMERGE_TOKEN` Dependabot secret (see `dependabot-auto-merge.yml`
-  above; the one piece `rollout.sh` cannot do for you). Check with
-  `gh secret list --app dependabot -R lurking-walrus/<repo>` — it must list
-  `AUTOMERGE_TOKEN` (`gh secret list -R …` alone shows only Actions secrets)
+- access to the automation App's org Dependabot secret
+  `AUTOMATION_APP_PRIVATE_KEY` and org variable `AUTOMATION_APP_CLIENT_ID`
+  (both visible to all org repositories today; see
+  [the automation App](#lurking-walrus-the-automation-app))
 - a **repository ruleset** with the required status checks (matched to that
   repo's own CI check names + `lockfile / integrity`)
 
