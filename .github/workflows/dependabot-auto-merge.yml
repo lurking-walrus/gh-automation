@@ -447,18 +447,25 @@ jobs:
 
       # Minted only now, after the re-check passed, so the merge-capable token
       # exists for the one step that uses it. Same scope as in `auto-merge`.
+      # `require-token` is enforced again here: this job runs later, behind the
+      # per-repo lock, so the App's availability is re-checked at merge time.
       - name: Choose the merge token
         id: cred
         if: steps.still.outputs.go == 'true'
         env:
           APP_CLIENT_ID: ${{ vars.AUTOMATION_APP_CLIENT_ID }}
           HAVE_APP_KEY: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY != '' }}
+          REQUIRE_TOKEN: ${{ inputs.require-token }}
         run: |
           set -euo pipefail
           if [ -n "$APP_CLIENT_ID" ] && [ "$HAVE_APP_KEY" = "true" ]; then
             echo "use-app=true" >> "$GITHUB_OUTPUT"
           else
             echo "use-app=false" >> "$GITHUB_OUTPUT"
+            if [ "$REQUIRE_TOKEN" = "true" ]; then
+              echo "::error title=Automation App token unavailable::require-token is true but the automation App is not available at merge time; not merging with GITHUB_TOKEN."
+              exit 1
+            fi
           fi
 
       - name: Mint an automation App token
@@ -479,10 +486,15 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MERGE_METHOD: ${{ inputs.merge-method }}
           HAVE_TOKEN: ${{ steps.app.outputs.token != '' }}
+          REQUIRE_TOKEN: ${{ inputs.require-token }}
           GH_TOKEN: ${{ steps.app.outputs.token || secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           if [ "$HAVE_TOKEN" != true ]; then
+            if [ "$REQUIRE_TOKEN" = "true" ]; then
+              echo "::error title=Automation App token unavailable::require-token is true and no App token was minted; not merging with GITHUB_TOKEN."
+              exit 1
+            fi
             echo "::warning title=Merging with GITHUB_TOKEN::No automation App token: this merge will not trigger push workflows on main (CI, deploys, the lockfile backstop)."
           fi
           # --match-head-commit: merge exactly the commit that was re-checked.
