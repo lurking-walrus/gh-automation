@@ -18,35 +18,26 @@ name: Dependabot auto-merge (reusable)
 #       with:
 #         require-token: true
 #       secrets:
-#         AUTOMERGE_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
 #         AUTOMATION_APP_PRIVATE_KEY: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
 #
-# WHICH TOKEN MERGES MATTERS. This workflow merges with AUTOMERGE_TOKEN if
-# given, else GITHUB_TOKEN (legacy mode: GitHub merges on behalf of whoever
-# enabled auto-merge). Events caused by GITHUB_TOKEN never start workflow
-# runs -- so a merge made or enabled with GITHUB_TOKEN lands on main
+# WHICH TOKEN MERGES MATTERS. Events caused by GITHUB_TOKEN never start
+# workflow runs -- so a merge made or enabled with GITHUB_TOKEN lands on main
 # WITHOUT triggering the caller's push workflows (CI on main, Pages, image
-# publish, deploys, releases). Pass AUTOMERGE_TOKEN -- a fine-grained PAT (or a
-# GitHub App installation token) with Contents, Pull requests and Workflows
-# read/write on the repo -- and the merge is attributed to that identity, so
-# push workflows run normally. It must be stored as a *Dependabot* secret in the
-# caller (Settings > Secrets and variables > Dependabot): this workflow runs as
-# dependabot[bot], which can only read Dependabot secrets, never Actions secrets.
+# publish, deploys, releases). So this workflow merges with the org's GitHub
+# App. When the caller passes AUTOMATION_APP_PRIVATE_KEY (a *Dependabot*
+# secret: this workflow runs as dependabot[bot], which can only read
+# Dependabot secrets) and the AUTOMATION_APP_CLIENT_ID variable is set, each
+# job that needs it mints a one-hour installation token for the caller's
+# repository only (Contents, Pull requests, Workflows: write; Checks, Commit
+# statuses: read). The merge is made by the App's bot and push workflows run.
+# See Lurking-Walrus/.github-private docs/GITHUB-AUTOMATION-APP.md. (The
+# AUTOMERGE_TOKEN PAT this replaced is no longer read; .github-private#368.)
 #
-# Preferred over the PAT: the org's GitHub App. When the caller passes
-# AUTOMATION_APP_PRIVATE_KEY (also a *Dependabot* secret, same name) and the
-# AUTOMATION_APP_CLIENT_ID variable is set, each job that needs it mints a
-# one-hour installation token for the caller's repository only (Contents,
-# Pull requests, Workflows: write; Checks, Commit statuses: read). The merge
-# is made by the App's bot and push workflows run, as with the PAT. With either
-# value missing it uses AUTOMERGE_TOKEN as before. See Lurking-Walrus/.github-private
-# docs/GITHUB-AUTOMATION-APP.md.
+# Without the App the workflow falls back to GITHUB_TOKEN and warns. Set
+# `require-token: true` to fail instead -- the right choice for any repo whose
+# push workflows matter.
 #
-# Without any token the workflow falls back to GITHUB_TOKEN and warns, so
-# callers that predate the secret keep working. Set `require-token: true` to
-# fail instead -- the right choice for any repo whose push workflows matter.
-#
-# Do not pass `secrets: inherit`; pass AUTOMERGE_TOKEN by name.
+# Do not pass `secrets: inherit`; pass AUTOMATION_APP_PRIVATE_KEY by name.
 #
 # Green CI is the whole gate, majors included. Set `merge-majors: false` to
 # hold semver-major updates for manual review instead.
@@ -103,7 +94,7 @@ on:
         type: boolean
         default: true
       require-token:
-        description: "Fail rather than fall back to GITHUB_TOKEN when AUTOMERGE_TOKEN is not provided"
+        description: "Fail rather than fall back to GITHUB_TOKEN when the automation App token is unavailable"
         type: boolean
         default: false
       recheck-before-merge:
@@ -132,10 +123,10 @@ on:
         default: ""
     secrets:
       AUTOMERGE_TOKEN:
-        description: "Token that enables auto-merge, so the merge triggers the caller's push workflows. Store it as a Dependabot secret."
+        description: "Deprecated and ignored: the PAT fallback was removed (Lurking-Walrus/.github-private#368). Still declared so a caller that passes it keeps validating; drop it from callers."
         required: false
       AUTOMATION_APP_PRIVATE_KEY:
-        description: "Private key of the org automation GitHub App (a Dependabot secret). Used with the AUTOMATION_APP_CLIENT_ID variable; preferred over AUTOMERGE_TOKEN when both are set."
+        description: "Private key of the org automation GitHub App (a Dependabot secret). Used with the AUTOMATION_APP_CLIENT_ID variable."
         required: false
 
 permissions:
@@ -254,7 +245,6 @@ jobs:
         env:
           APP_CLIENT_ID: ${{ vars.AUTOMATION_APP_CLIENT_ID }}
           HAVE_APP_KEY: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY != '' }}
-          HAVE_TOKEN: ${{ secrets.AUTOMERGE_TOKEN != '' }}
           REQUIRE_TOKEN: ${{ inputs.require-token }}
         run: |
           set -euo pipefail
@@ -264,13 +254,11 @@ jobs:
             exit 0
           fi
           echo "use-app=false" >> "$GITHUB_OUTPUT"
-          if [ "$HAVE_TOKEN" = "true" ]; then
-            echo "Merging with AUTOMERGE_TOKEN; the merge will trigger push workflows on main."
-          elif [ "$REQUIRE_TOKEN" = "true" ]; then
-            echo "::error title=AUTOMERGE_TOKEN is not set::This repo requires a merge token so the Dependabot merge triggers its push workflows. Create a fine-grained PAT (Contents, Pull requests, Workflows: read/write on this repo) and store it as a Dependabot secret: gh secret set AUTOMERGE_TOKEN --app dependabot -R ${GITHUB_REPOSITORY}. See lurking-walrus/gh-automation README."
+          if [ "$REQUIRE_TOKEN" = "true" ]; then
+            echo "::error title=Automation App token unavailable::This repo requires a merge token so the Dependabot merge triggers its push workflows. Pass AUTOMATION_APP_PRIVATE_KEY (a Dependabot secret) and set the AUTOMATION_APP_CLIENT_ID variable. See lurking-walrus/gh-automation README."
             exit 1
           else
-            echo "::warning title=Running with GITHUB_TOKEN (no AUTOMERGE_TOKEN)::This merge is made with GITHUB_TOKEN, so it will NOT trigger this repo's push workflows on main: no CI on main, no deploys or releases, and no push-to-main lockfile backstop. Store a fine-grained PAT or GitHub App token as the Dependabot secret AUTOMERGE_TOKEN; see lurking-walrus/gh-automation README."
+            echo "::warning title=Running with GITHUB_TOKEN (no automation App)::This merge is made with GITHUB_TOKEN, so it will NOT trigger this repo's push workflows on main: no CI on main, no deploys or releases, and no push-to-main lockfile backstop. Pass AUTOMATION_APP_PRIVATE_KEY and set AUTOMATION_APP_CLIENT_ID; see lurking-walrus/gh-automation README."
           fi
 
       # The caller's repository only (no `owner`). Workflows: write because a
@@ -300,7 +288,7 @@ jobs:
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           MERGE_METHOD: ${{ inputs.merge-method }}
-          GH_TOKEN: ${{ steps.app.outputs.token || secrets.AUTOMERGE_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.GITHUB_TOKEN }}
 
       # Re-check path: read the required checks here (not in the serialized
       # job). Green: hand over to `merge`. Pending: wait-mode event exits (the
@@ -313,7 +301,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           TIMEOUT_MINUTES: ${{ inputs.wait-timeout-minutes }}
           WAIT_MODE: ${{ inputs.wait-mode }}
-          GH_TOKEN: ${{ steps.app.outputs.token || secrets.AUTOMERGE_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           echo "ready=false" >> "$GITHUB_OUTPUT"
@@ -459,18 +447,25 @@ jobs:
 
       # Minted only now, after the re-check passed, so the merge-capable token
       # exists for the one step that uses it. Same scope as in `auto-merge`.
+      # `require-token` is enforced again here: this job runs later, behind the
+      # per-repo lock, so the App's availability is re-checked at merge time.
       - name: Choose the merge token
         id: cred
         if: steps.still.outputs.go == 'true'
         env:
           APP_CLIENT_ID: ${{ vars.AUTOMATION_APP_CLIENT_ID }}
           HAVE_APP_KEY: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY != '' }}
+          REQUIRE_TOKEN: ${{ inputs.require-token }}
         run: |
           set -euo pipefail
           if [ -n "$APP_CLIENT_ID" ] && [ "$HAVE_APP_KEY" = "true" ]; then
             echo "use-app=true" >> "$GITHUB_OUTPUT"
           else
             echo "use-app=false" >> "$GITHUB_OUTPUT"
+            if [ "$REQUIRE_TOKEN" = "true" ]; then
+              echo "::error title=Automation App token unavailable::require-token is true but the automation App is not available at merge time; not merging with GITHUB_TOKEN."
+              exit 1
+            fi
           fi
 
       - name: Mint an automation App token
@@ -490,12 +485,17 @@ jobs:
           PR_URL: ${{ github.event.pull_request.html_url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MERGE_METHOD: ${{ inputs.merge-method }}
-          HAVE_TOKEN: ${{ steps.app.outputs.token != '' || secrets.AUTOMERGE_TOKEN != '' }}
-          GH_TOKEN: ${{ steps.app.outputs.token || secrets.AUTOMERGE_TOKEN || secrets.GITHUB_TOKEN }}
+          HAVE_TOKEN: ${{ steps.app.outputs.token != '' }}
+          REQUIRE_TOKEN: ${{ inputs.require-token }}
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           if [ "$HAVE_TOKEN" != true ]; then
-            echo "::warning title=Merging with GITHUB_TOKEN::No automation App token or AUTOMERGE_TOKEN: this merge will not trigger push workflows on main (CI, deploys, the lockfile backstop)."
+            if [ "$REQUIRE_TOKEN" = "true" ]; then
+              echo "::error title=Automation App token unavailable::require-token is true and no App token was minted; not merging with GITHUB_TOKEN."
+              exit 1
+            fi
+            echo "::warning title=Merging with GITHUB_TOKEN::No automation App token: this merge will not trigger push workflows on main (CI, deploys, the lockfile backstop)."
           fi
           # --match-head-commit: merge exactly the commit that was re-checked.
           gh pr merge "--${MERGE_METHOD}" --match-head-commit "$HEAD_SHA" "$PR_URL"
