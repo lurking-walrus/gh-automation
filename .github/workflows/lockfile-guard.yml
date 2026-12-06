@@ -181,7 +181,7 @@ jobs:
 
       # Everything below is the manifest-drift layer: it needs Node/pnpm/uv and
       # network, so `strict-only: true` (the push backstop) skips it.
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         if: ${{ !inputs.strict-only && steps.detect.outputs.js == 'true' }}
         with:
           node-version: ${{ inputs.node-version }}
@@ -221,7 +221,7 @@ jobs:
 
       - name: Install uv
         if: ${{ !inputs.strict-only && steps.detect.outputs.uv == 'true' }}
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: uv — lockfile up to date
         id: uv-check
