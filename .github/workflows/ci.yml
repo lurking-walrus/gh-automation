@@ -41,53 +41,53 @@ defaults:
 env:
   SKIP_ENV_VALIDATION: "1"
 
-# Self-hosted runners are opt-in via the caller's USE_SELF_HOSTED_RUNNER repo
-# var, and additionally gated to private repos: on a public repo a fork PR
+# Private callers run on the fleet unless USE_SELF_HOSTED_RUNNER is exactly 'false' (fail-safe on GitHub Free, where the org variable is unreadable).
+# Additionally gated to private repos: on a public repo a fork PR
 # could run arbitrary code on the runner, so public callers always get
 # GitHub-hosted regardless of the var.
 jobs:
   check:
     name: Lint & format (Biome)
-    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER == 'true' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           node-version: ${{ inputs.node-version }}
-          cache: ${{ (vars.USE_SELF_HOSTED_RUNNER != 'true' || !github.event.repository.private) && 'pnpm' || '' }}
+          cache: ${{ (vars.USE_SELF_HOSTED_RUNNER == 'false' || !github.event.repository.private) && 'pnpm' || '' }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
 
   typecheck:
     name: Type check
-    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER == 'true' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           node-version: ${{ inputs.node-version }}
-          cache: ${{ (vars.USE_SELF_HOSTED_RUNNER != 'true' || !github.event.repository.private) && 'pnpm' || '' }}
+          cache: ${{ (vars.USE_SELF_HOSTED_RUNNER == 'false' || !github.event.repository.private) && 'pnpm' || '' }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec tsc --noEmit
 
   test:
     name: Unit tests (Vitest)
-    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER == 'true' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           node-version: ${{ inputs.node-version }}
-          cache: ${{ (vars.USE_SELF_HOSTED_RUNNER != 'true' || !github.event.repository.private) && 'pnpm' || '' }}
+          cache: ${{ (vars.USE_SELF_HOSTED_RUNNER == 'false' || !github.event.repository.private) && 'pnpm' || '' }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
 
   build:
     name: Build
-    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER == 'true' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
     env:
       # Placeholders so module-load code (auth/db clients) doesn't trip during
       # build; SKIP_ENV_VALIDATION (workflow-level) bypasses env validation.
@@ -100,14 +100,14 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           node-version: ${{ inputs.node-version }}
-          cache: ${{ (vars.USE_SELF_HOSTED_RUNNER != 'true' || !github.event.repository.private) && 'pnpm' || '' }}
+          cache: ${{ (vars.USE_SELF_HOSTED_RUNNER == 'false' || !github.event.repository.private) && 'pnpm' || '' }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
 
   migration-check:
     name: DB migration check
     if: ${{ inputs.migration-check && github.event_name == 'pull_request' }}
-    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER == 'true' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -130,7 +130,7 @@ jobs:
   security:
     name: Security scan (Semgrep)
     if: ${{ inputs.security-scan }}
-    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER == 'true' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6

@@ -47,14 +47,14 @@ on:
 permissions:
   contents: read
 
-# Self-hosted runners are opt-in via the caller's USE_SELF_HOSTED_RUNNER repo
-# var, and additionally gated to private repos: on a public repo a fork PR
+# Private callers run on the fleet unless USE_SELF_HOSTED_RUNNER is exactly 'false' (fail-safe on GitHub Free, where the org variable is unreadable).
+# Additionally gated to private repos: on a public repo a fork PR
 # could run arbitrary code on the runner, so public callers always get
 # GitHub-hosted regardless of the var.
 jobs:
   quality:
     name: Lint, type-check & test
-    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER == 'true' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -96,7 +96,7 @@ jobs:
   opentofu:
     if: inputs.validate-opentofu
     name: IaC validate
-    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER == 'true' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 

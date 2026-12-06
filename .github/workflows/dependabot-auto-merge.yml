@@ -133,8 +133,8 @@ permissions:
   contents: write
   pull-requests: write
 
-# Self-hosted runners are opt-in via the caller's USE_SELF_HOSTED_RUNNER repo
-# var, and additionally gated to private repos: on a public repo a fork PR
+# Private callers run on the fleet unless USE_SELF_HOSTED_RUNNER is exactly 'false' (fail-safe on GitHub Free, where the org variable is unreadable).
+# Additionally gated to private repos: on a public repo a fork PR
 # could run arbitrary code on the runner, so public callers always get
 # GitHub-hosted regardless of the var.
 jobs:
@@ -151,7 +151,7 @@ jobs:
       startsWith(github.event.workflow_run.head_branch, 'dependabot/') &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.conclusion != 'skipped'
-    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER == 'true' && github.event.repository.private && '["self-hosted","Linux"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     permissions:
       actions: write
@@ -192,7 +192,7 @@ jobs:
 
   auto-merge:
     if: github.event_name != 'workflow_run' && github.actor == 'dependabot[bot]'
-    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER == 'true' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
     # A newer push to the same PR supersedes this run's wait.
     concurrency:
       group: dependabot-auto-merge-wait-${{ github.repository }}-${{ github.event.pull_request.number }}
@@ -368,7 +368,7 @@ jobs:
   merge:
     needs: auto-merge
     if: needs.auto-merge.outputs.ready == 'true'
-    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER == 'true' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 15
     # THE LOCK: one Dependabot merge per repository at a time. Queued, never
     # cancel-in-progress. The key MUST include github.repository: in a reusable

@@ -98,7 +98,7 @@ jobs:
       github.event.pull_request.user.login != 'dependabot[bot]'
     # Public repos always resolve to ubuntu-latest: a fork PR on a public repo
     # must never reach the self-hosted fleet.
-    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER == 'true' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
     # enablePullRequestAutoMerge needs contents: write as well as
     # pull-requests: write; there is no narrower scope.
     permissions:
