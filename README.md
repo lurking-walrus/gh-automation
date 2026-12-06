@@ -35,11 +35,13 @@ releases; see its `--help` for usage.
 
 ## Workflows
 
-All reusable workflows below default to GitHub-hosted runners. A repo can opt
-into self-hosted runners by setting its `USE_SELF_HOSTED_RUNNER` repository
-variable to `true` — but this only takes effect on **private** repos. A public
-repo always runs on `ubuntu-latest`, because a fork PR on a public repo would
-otherwise get arbitrary code execution on the runner.
+Private callers run on the self-hosted Linux fleet unless their
+`USE_SELF_HOSTED_RUNNER` variable is exactly `false`, which selects
+GitHub-hosted runners. The default is the fleet on purpose: on GitHub Free a
+private repository can't read organization variables, and hosted minutes are
+billing-blocked, so an opt-in default left every private job with no runner. A
+public repo always runs on `ubuntu-latest`, because a fork PR on a public repo
+would otherwise get arbitrary code execution on the runner.
 
 ### `ci.yml`
 Standardized CI for template-derived Node/TypeScript repos: Biome lint/format,
