@@ -360,6 +360,98 @@ the self-hosted fleet). Neither control reruns any PR's full CI.
   rerun the full required checks per queued PR. If a repo does use one, add
   `merge_group` to the lockfile-guard caller.
 
+### `license-check.yml`
+Checks every production dependency's license against the "Dependency
+licenses" table of the org licensing policy (terms pack `terms-v0.1.0`,
+`docs/legal/licensing-policy.md`). It reads the lockfile through the package
+manager's own listing: no third-party action, no token beyond the default
+read, and nothing that needs GitHub's paid dependency review on private
+repositories (lurking-walrus/infra#24, item 3).
+
+For a pnpm repository it runs `pnpm install --frozen-lockfile --prod
+--ignore-scripts` (no install scripts run) and `pnpm licenses list --json
+--prod`, then
+[`scripts/license-check/license_check.py`](scripts/license-check/license_check.py)
+sorts each package version into the policy's rows:
+
+| Row | Licenses | Result |
+| --- | --- | --- |
+| Allowed | MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, 0BSD, Zlib, Python-2.0, Unlicense, CC0-1.0 | passes |
+| Review first | MPL-2.0, LGPL-2.1, LGPL-3.0, EPL-2.0, CC-BY-4.0 (content only) | passes; listed in the job summary so the PR can name them |
+| Owner sign-off | GPL-2.0, GPL-3.0, AGPL-3.0, SSPL, BUSL, Commons Clause, any non-commercial or unknown license | **fails**, naming the package, version and license |
+
+Only the allowed row is "use freely", so a license the table does not name
+(for example BlueOak-1.0.0) is treated as unknown and fails until the owner
+signs it off. SPDX expressions are read as SPDX defines them: `A OR B` takes
+the better row, `A AND B` the worse, `A WITH <exception>` keeps A's row for a
+known exception, and `-only`, `-or-later` and `+` name the same family as the
+policy's bare name. Changing the table is the owner's step: edit the policy,
+then this script.
+
+```yaml
+# .github/workflows/license-check.yml in a consuming repo
+name: License check
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  licenses:
+    uses: lurking-walrus/gh-automation/.github/workflows/license-check.yml@<sha>
+    # with:                     # all optional
+    #   working-directory: "."  # where pnpm-lock.yaml lives
+    #   exceptions-file: .github/license-exceptions.json
+    #   node-version: "24"
+    #   pnpm-version: ""        # default: package.json packageManager pin, else 10
+```
+
+Check context: **`licenses / check`**. Add it to a repository's required
+checks only after its first run is green (or its failures are signed off).
+
+**Owner-approved exceptions** live in the calling repository, in
+`.github/license-exceptions.json`. Only the owner adds one, in a PR:
+
+```json
+{
+  "exceptions": [
+    {
+      "package": "some-lib",
+      "version": "1.2.3",
+      "license": "GPL-3.0-only",
+      "approved_by": "kornsour",
+      "date": "2026-12-08",
+      "reason": "Used by a build script only; never shipped"
+    }
+  ]
+}
+```
+
+`license` must equal what the job reports for that package, so a license
+change brings it back for review; `version` is optional. A malformed file
+fails the job, an exception that matches nothing is named as unused, and on a
+pull request every entry that is not on the base branch gets a warning, so a
+new sign-off is visible before it merges.
+
+**Not yet covered.** Python (`uv.lock`), Go (`go.mod`), npm
+(`package-lock.json`), yarn, and pnpm lockfiles below the working directory.
+The job names any of these it finds in the summary. A repository with no
+`pnpm-lock.yaml` in the working directory passes with a warning that nothing
+was checked. Python would need license metadata read from the synced
+environment (classifiers and free-text `License` fields map poorly to SPDX),
+and Go modules carry no license metadata at all, so both need more than the
+package manager offers.
+
+**Self-test.** `tests/license-check/run-tests.sh` runs the script against
+every row, SPDX expressions, exceptions (pinned, stale, malformed, added in a
+PR) and odd pnpm output, then runs the workflow's own steps (extracted by step
+id) against a fixture pnpm project whose dependencies are local directories,
+so no registry is needed. `license-check-selftest.yml` runs it in CI.
+
 ### `python-ci.yml`
 Standardized Python CI for `python-template`-derived repos: ruff lint + format
 check, pyright type-check, and pytest — all in **one job** to keep billed
