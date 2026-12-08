@@ -31,11 +31,16 @@ trailing `+` name the same license family as the policy's bare name.
 An owner-approved exception (--exceptions, a JSON file the repository keeps)
 lets a named package with that exact license pass. Only the owner adds one.
 
+`--report-only` reports the same findings (summary and annotations, as
+warnings) but exits 0 when a dependency needs sign-off. Bad input still fails.
+
   license_check.py --pnpm-json FILE [--exceptions FILE] [--base-exceptions FILE]
                    [--summary FILE] [--not-covered TEXT] [--label TEXT]
+                   [--report-only]
 
-Exit status: 0 nothing needs sign-off, 1 a dependency needs owner sign-off,
-2 bad input (unreadable pnpm output or a malformed exceptions file).
+Exit status: 0 nothing needs sign-off (or --report-only), 1 a dependency needs
+owner sign-off, 2 bad input (unreadable pnpm output or a malformed exceptions
+file).
 """
 
 from __future__ import annotations
@@ -408,11 +413,13 @@ def run(args: argparse.Namespace) -> int:
     unused = [e for i, e in enumerate(exceptions) if i not in used]
 
     # Log and annotations.
+    finding = (
+        "::warning title=Dependency license needs owner sign-off (report-only)::"
+        if args.report_only
+        else "::error title=Dependency license needs owner sign-off::"
+    )
     for dep, verdict in failing:
-        print(
-            "::error title=Dependency license needs owner sign-off::"
-            + gh_escape(f"{label(dep)} is licensed {dep.license or '(none)'}: {verdict.reason}")
-        )
+        print(finding + gh_escape(f"{label(dep)} is licensed {dep.license or '(none)'}: {verdict.reason}"))
     for dep, verdict in review:
         print(one_line(f"review   {label(dep)}  {dep.license}  ({verdict.reason})"))
     for dep, _verdict, entry in excepted:
@@ -437,6 +444,8 @@ def run(args: argparse.Namespace) -> int:
         f"{len(deps)} package versions: {len(allowed)} allowed, {len(review)} review first, "
         f"{len(excepted)} owner-approved exceptions, {len(failing)} need owner sign-off"
     )
+    if failing and args.report_only:
+        print("Report-only: not failing the check for these.")
 
     if args.summary:
         with open(args.summary, "a", encoding="utf-8") as fh:
@@ -445,7 +454,7 @@ def run(args: argparse.Namespace) -> int:
                     args.label, deps, allowed, review, failing, excepted, unused, new_exceptions, args
                 )
             )
-    return 1 if failing else 0
+    return 1 if failing and not args.report_only else 0
 
 
 def render_summary(title, deps, allowed, review, failing, excepted, unused, new_exceptions, args) -> str:
@@ -458,12 +467,25 @@ def render_summary(title, deps, allowed, review, failing, excepted, unused, new_
     lines.append(f"| Allowed | {len(allowed)} | pass |")
     lines.append(f"| Review first | {len(review)} | pass; name each in the PR description |")
     lines.append(f"| Owner-approved exceptions | {len(excepted)} | pass |")
-    lines.append(f"| Owner sign-off required | {len(failing)} | {'**fails**' if failing else 'pass'} |")
-
-    if failing:
+    if not failing:
+        result = "pass"
+    elif args.report_only:
+        result = "**would fail** (report-only)"
+    else:
+        result = "**fails**"
+    lines.append(f"| Owner sign-off required | {len(failing)} | {result} |")
+    if failing and args.report_only:
         lines += [
             "",
-            "### Owner sign-off required (fails the check)",
+            "Report-only: this check is not failing for these packages. They still need the owner's "
+            "sign-off; the check fails on them once report-only is turned off.",
+        ]
+
+    if failing:
+        heading = "report-only, not failing this run" if args.report_only else "fails the check"
+        lines += [
+            "",
+            f"### Owner sign-off required ({heading})",
             "",
             "| Package | Version | License | Why |",
             "| --- | --- | --- | --- |",
@@ -550,6 +572,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--summary", help="append a Markdown report here (the job summary)")
     parser.add_argument("--not-covered", default="", help="lockfiles present but not checked")
     parser.add_argument("--label", default="", help="shown in the summary heading, e.g. the directory")
+    parser.add_argument(
+        "--report-only",
+        action="store_true",
+        help="report findings but exit 0 when a dependency needs sign-off (bad input still fails)",
+    )
     args = parser.parse_args(argv)
     try:
         return run(args)

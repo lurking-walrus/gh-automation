@@ -45,6 +45,13 @@ name: License check (reusable)
 # Only the owner adds an exception. On a pull request, entries that are not on
 # the base branch are flagged in a warning and in the summary.
 #
+# `report-only: true` reports the same findings (job summary, and warning
+# annotations instead of errors) but passes when a dependency needs owner
+# sign-off. Use it where a failing check would block merges before the owner
+# has decided the findings, for example a template that new private repos
+# start from (merge-when-green treats every failing check as blocking). Bad
+# input (a malformed exceptions file, an install that fails) still fails.
+#
 # Not yet covered: Python (uv.lock), Go (go.mod), npm (package-lock.json),
 # yarn, and pnpm lockfiles below the working directory. The job names any it
 # finds; a repository with no pnpm-lock.yaml in the working directory passes
@@ -73,6 +80,10 @@ on:
         description: "pnpm version; empty = the package.json packageManager pin, else 10"
         type: string
         default: ""
+      report-only:
+        description: "Report findings in the summary and annotations but do not fail when a dependency needs owner sign-off"
+        type: boolean
+        default: false
       tooling-ref:
         description: "Ref of lurking-walrus/gh-automation to fetch the license-check script from. Empty = the ref the caller pinned this workflow to, else v1."
         type: string
@@ -228,6 +239,7 @@ jobs:
           BASE_EXCEPTIONS: ${{ steps.base-exceptions.outputs.file }}
           UNCOVERED: ${{ steps.detect.outputs.uncovered }}
           WORKDIR: ${{ inputs.working-directory }}
+          REPORT_ONLY: ${{ inputs.report-only }}
         run: |
           set -euo pipefail
           args=(--pnpm-json "$PNPM_JSON"
@@ -235,6 +247,7 @@ jobs:
                 --exceptions-display "$EXCEPTIONS_FILE"
                 --not-covered "$UNCOVERED")
           [ "$WORKDIR" = "." ] || args+=(--label "$WORKDIR")
+          [ "${REPORT_ONLY:-false}" != true ] || args+=(--report-only)
           [ -z "${BASE_EXCEPTIONS:-}" ] || args+=(--base-exceptions "$BASE_EXCEPTIONS")
           [ -z "${GITHUB_STEP_SUMMARY:-}" ] || args+=(--summary "$GITHUB_STEP_SUMMARY")
           python3 -I "$LICENSE_CHECK" "${args[@]}"

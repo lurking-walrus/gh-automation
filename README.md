@@ -408,10 +408,19 @@ jobs:
     #   exceptions-file: .github/license-exceptions.json
     #   node-version: "24"
     #   pnpm-version: ""        # default: package.json packageManager pin, else 10
+    #   report-only: false      # true = report findings, never fail on them
 ```
 
 Check context: **`licenses / check`**. Add it to a repository's required
 checks only after its first run is green (or its failures are signed off).
+
+**Report-only.** `report-only: true` writes the same findings to the job
+summary and as warning annotations, but passes when a dependency needs owner
+sign-off. Use it where a failing check would block merges before the owner
+has decided the findings: on a private repository merge-when-green
+(`auto-merge-reusable.yml`) treats every failing check as blocking, required
+or not, and a template passes its callers on to every repository made from
+it. A malformed exceptions file or a failed install still fails.
 
 **Owner-approved exceptions** live in the calling repository, in
 `.github/license-exceptions.json`. Only the owner adds one, in a PR:
