@@ -137,6 +137,22 @@ pnpm_json "$j" "BlueOak-1.0.0|minimatch@11.0.10"
 lc 1 "a license the policy does not name fails" --pnpm-json "$j"
 has "...and says it is treated as unknown" "$work/out.log" "treated as unknown"
 
+echo "== report-only =="
+pnpm_json "$j" "GPL-3.0-only|copyleft@4.5.6" "MPL-2.0|lightningcss@1.33.0" "MIT|a@1.0.0"
+lc 0 "report-only: a dependency that needs sign-off does not fail" --pnpm-json "$j" --report-only
+has "report-only: the finding is still annotated" "$work/out.log" \
+  "::warning title=Dependency license needs owner sign-off (report-only)::copyleft@4.5.6 is licensed GPL-3.0-only"
+hasnt "report-only: ...as a warning, not an error" "$work/out.log" "::error"
+has "report-only: the summary still lists it" "$work/summary.md" "| copyleft | 4.5.6 | GPL-3.0-only |"
+has "report-only: the summary says it would fail" "$work/summary.md" "| Owner sign-off required | 1 | **would fail** (report-only) |"
+has "report-only: review first is still listed" "$work/summary.md" "| lightningcss | 1.33.0 | MPL-2.0 |"
+lc 1 "without report-only the same input fails" --pnpm-json "$j"
+printf '{"exceptions":[{"package":"x","license":"MIT","date":"2026-12-08","reason":"r"}]}\n' >"$work/bad.json"
+lc 2 "report-only: a malformed exceptions file still fails" --pnpm-json "$j" --exceptions "$work/bad.json" --report-only
+pnpm_json "$j" "MIT|a@1.0.0"
+lc 0 "report-only: a clean project passes" --pnpm-json "$j" --report-only
+has "report-only: ...and says pass" "$work/summary.md" "| Owner sign-off required | 0 | pass |"
+
 echo "== SPDX expressions =="
 expr_case() { # expr_case <expect rc> <license>
   pnpm_json "$j" "$2|x@1.0.0"
@@ -236,8 +252,8 @@ has "...is escaped in the annotation" "$work/out.log" "evil%0A::set-env"
 
 echo "== workflow steps against a fixture pnpm project =="
 if need pnpm; then
-  run_steps() { # run_steps <dir> <exceptions file, relative to dir>: runs detect, install, list, classify
-    local dir="$1" exc="$2" out="$work/gh-output" rc=0
+  run_steps() { # run_steps <dir> <exceptions file, relative to dir> [report-only]: detect, install, list, classify
+    local dir="$1" exc="$2" report_only="${3:-false}" out="$work/gh-output" rc=0
     : >"$out"; : >"$work/summary.md"
     (
       cd "$dir"
@@ -249,7 +265,8 @@ if need pnpm; then
       bash "$work/step-pnpm-deps.sh" || { echo "FAILED-STEP: pnpm-deps"; exit 1; }
       bash "$work/step-list.sh" || { echo "FAILED-STEP: list"; exit 1; }
       PNPM_JSON="$(sed -n 's/^file=//p' "$out" | tail -n1)" EXCEPTIONS_FILE="$exc" BASE_EXCEPTIONS="" \
-        UNCOVERED="$(sed -n 's/^uncovered=//p' "$out")" WORKDIR=. bash "$work/step-classify.sh"
+        UNCOVERED="$(sed -n 's/^uncovered=//p' "$out")" WORKDIR=. REPORT_ONLY="$report_only" \
+        bash "$work/step-classify.sh"
     ) >"$work/steps.log" 2>&1 || rc=$?
     return "$rc"
   }
@@ -264,6 +281,11 @@ if need pnpm; then
   hasnt "fixture: a dev-only AGPL dependency is not checked (--prod)" "$work/steps.log" "devonly"
   has "fixture: the dual-licensed dependency is allowed via its BSD option" "$work/summary.md" "| Allowed | 2 | pass |"
   has "fixture: the MPL dependency is listed for review" "$work/summary.md" "| mpl-dep | - | MPL-2.0 |"
+
+  if run_steps "$d" .github/license-exceptions.json true; then ok "fixture: report-only passes the same project"
+  else bad "fixture: report-only passes the same project" "$work/steps.log"; fi
+  has "fixture: report-only still names the GPL dependency" "$work/steps.log" "gpl-dep is licensed GPL-3.0-only"
+  has "fixture: report-only summary says it would fail" "$work/summary.md" "**would fail** (report-only)"
 
   mkdir -p "$d/.github"
   cat >"$d/.github/license-exceptions.json" <<'JSON'
@@ -327,6 +349,11 @@ need("--prod" in steps["pnpm-deps"]["run"] and "--prod" in steps["list"]["run"],
 need('python3 -I "$LICENSE_CHECK"' in steps["classify"]["run"], "classify must run the fetched script isolated (python3 -I)")
 need("license-check\\.yml@" in steps["tooling"]["run"], "tooling ref must be read from the license-check.yml pin")
 need("continue-on-error" not in steps["classify"], "a failing license must fail the job")
+ro = on["workflow_call"]["inputs"].get("report-only", {})
+need(ro.get("type") == "boolean" and ro.get("default") is False, "report-only must be a boolean defaulting to false")
+need(steps["classify"]["env"].get("REPORT_ONLY") == "${{ inputs.report-only }}", "classify must read report-only")
+need('[ "${REPORT_ONLY:-false}" != true ] || args+=(--report-only)' in steps["classify"]["run"],
+     "only report-only: true may pass --report-only")
 need("${{" not in "".join(s.get("run", "") for s in job["steps"]), "no expressions interpolated into run: (use env)")
 for e in errs:
     print(e)
