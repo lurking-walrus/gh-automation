@@ -1,0 +1,240 @@
+name: License check (reusable)
+
+# Reusable workflow: checks every production dependency's license against the
+# org licensing policy's "Dependency licenses" table (standards terms pack,
+# docs/legal/licensing-policy.md). It reads the lockfile through the package
+# manager's own listing, so there is no third-party action, no token beyond
+# the default read, and no paid GitHub feature. Call it with:
+#
+#   on:
+#     pull_request:
+#     push:
+#       branches: [main]
+#   permissions:
+#     contents: read
+#   jobs:
+#     licenses:
+#       uses: lurking-walrus/gh-automation/.github/workflows/license-check.yml@<sha>
+#
+# The resulting check context is "licenses / check".
+#
+# What it does (pnpm repositories):
+#   pnpm install --frozen-lockfile --prod --ignore-scripts   (no install scripts run)
+#   pnpm licenses list --json --prod
+#   scripts/license-check/license_check.py sorts each package version into the
+#   policy's rows:
+#     allowed          passes
+#     review first     passes, listed in the job summary (name them in the PR)
+#     owner sign-off   GPL, AGPL, SSPL, BUSL, Commons Clause, non-commercial,
+#                      unknown, or any license the table does not name: FAILS
+#                      with the package, version and license
+#
+# An owner-approved exception lives in the calling repository, in
+# `.github/license-exceptions.json` (input `exceptions-file`):
+#
+#   {
+#     "exceptions": [
+#       { "package": "some-lib", "version": "1.2.3", "license": "GPL-3.0-only",
+#         "approved_by": "kornsour", "date": "2026-12-08",
+#         "reason": "Build-time only; never shipped" }
+#     ]
+#   }
+#
+# `license` must equal the license the job reports for that package, so a
+# license change brings the package back for review. `version` is optional.
+# Only the owner adds an exception. On a pull request, entries that are not on
+# the base branch are flagged in a warning and in the summary.
+#
+# Not yet covered: Python (uv.lock), Go (go.mod), npm (package-lock.json),
+# yarn, and pnpm lockfiles below the working directory. The job names any it
+# finds; a repository with no pnpm-lock.yaml in the working directory passes
+# with a warning that nothing was checked.
+#
+# scripts/license-check/license_check.py holds the policy table and the SPDX
+# reading. tests/license-check/run-tests.sh tests it and runs the steps below
+# (extracted from this file by step id) against a fixture project.
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: "Directory containing pnpm-lock.yaml, relative to the repo root"
+        type: string
+        default: "."
+      exceptions-file:
+        description: "Owner-approved exceptions file, relative to the repo root. A missing file means no exceptions."
+        type: string
+        default: ".github/license-exceptions.json"
+      node-version:
+        description: "Node.js version used to install and list dependencies"
+        type: string
+        default: "24"
+      pnpm-version:
+        description: "pnpm version; empty = the package.json packageManager pin, else 10"
+        type: string
+        default: ""
+      tooling-ref:
+        description: "Ref of lurking-walrus/gh-automation to fetch the license-check script from. Empty = the ref the caller pinned this workflow to, else v1."
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+# The steps are bash. Windows runners default to PowerShell, so pin the shell.
+defaults:
+  run:
+    shell: bash
+
+# Private callers run on the fleet unless USE_SELF_HOSTED_RUNNER is exactly
+# 'false' (fail-safe on GitHub Free, where the org variable is unreadable).
+# Public callers always get GitHub-hosted runners: a fork PR on a public repo
+# would otherwise run arbitrary code on the fleet.
+jobs:
+  check:
+    name: check
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux"]' || '["ubuntu-latest"]') }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # A reusable workflow cannot read its own repository's files, so fetch
+      # the script at the ref the caller pinned this workflow to (read from the
+      # caller's workflow file), or `tooling-ref`, else v1. Plain git, outside
+      # the workspace; no extra action.
+      - name: Fetch gh-automation license tooling
+        id: tooling
+        env:
+          TOOLING_REF: ${{ inputs.tooling-ref }}
+          CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: |
+          set -euo pipefail
+          ref="$TOOLING_REF"
+          caller="${CALLER_WORKFLOW_REF#*/*/}"; caller="${caller%%@*}"
+          if [ -z "$ref" ] && [ -f "$caller" ]; then
+            ref="$(grep -oiE '(kornsour|lurking-walrus)/gh-automation/\.github/workflows/license-check\.yml@[^[:space:]"#]+' "$caller" | head -n1 | sed 's/.*@//' || true)"
+          fi
+          ref="${ref:-v1}"
+          dir="${RUNNER_TEMP:?}/gh-automation-license-tooling"
+          rm -rf "$dir" && git init --quiet "$dir"
+          git -C "$dir" fetch --quiet --depth 1 https://github.com/lurking-walrus/gh-automation.git "$ref"
+          git -C "$dir" checkout --quiet --detach FETCH_HEAD
+          script="$dir/scripts/license-check/license_check.py"
+          [ -f "$script" ] || { echo "::error::gh-automation@$ref has no scripts/license-check; set tooling-ref to a ref that does"; exit 1; }
+          echo "LICENSE_CHECK=$script" >> "$GITHUB_ENV"
+          echo "License tooling: lurking-walrus/gh-automation@$ref ($(git -C "$dir" rev-parse HEAD))"
+
+      - name: Detect lockfiles
+        id: detect
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          set -euo pipefail
+          pnpm=false
+          [ -f pnpm-lock.yaml ] && pnpm=true
+          # Tracked lockfiles this job does not read yet, so the summary can
+          # say what was left out instead of implying it was checked.
+          uncovered="$(git ls-files -- uv.lock '*/uv.lock' go.mod '*/go.mod' package-lock.json '*/package-lock.json' \
+            yarn.lock '*/yarn.lock' '*/pnpm-lock.yaml' 2>/dev/null | head -n 20 | paste -sd ',' - | sed 's/,/, /g' || true)"
+          echo "pnpm=$pnpm" >> "$GITHUB_OUTPUT"
+          echo "uncovered=$uncovered" >> "$GITHUB_OUTPUT"
+          echo "pnpm-lock.yaml: $pnpm; not covered: ${uncovered:-none}"
+
+      - name: Nothing to check
+        if: ${{ steps.detect.outputs.pnpm != 'true' }}
+        env:
+          WORKDIR: ${{ inputs.working-directory }}
+          UNCOVERED: ${{ steps.detect.outputs.uncovered }}
+        run: |
+          echo "::warning title=License check::No pnpm-lock.yaml in ${WORKDIR}; no dependency licenses were checked.${UNCOVERED:+ Not yet covered: ${UNCOVERED}.}"
+          {
+            echo "## Dependency licenses"
+            echo
+            echo "No \`pnpm-lock.yaml\` in \`${WORKDIR}\`, so nothing was checked."
+            [ -z "$UNCOVERED" ] || echo "Lockfiles this check does not read yet: ${UNCOVERED}."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        if: ${{ steps.detect.outputs.pnpm == 'true' }}
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Install pnpm
+        id: pnpm-install
+        if: ${{ steps.detect.outputs.pnpm == 'true' }}
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          PNPM_VERSION: ${{ inputs.pnpm-version }}
+        run: |
+          set -euo pipefail
+          v="$PNPM_VERSION"
+          if [ -z "$v" ] && [ -f package.json ]; then
+            # packageManager looks like "pnpm@10.33.0" or "pnpm@10.33.0+sha512.…"
+            v="$(sed -n 's/.*"packageManager"[[:space:]]*:[[:space:]]*"pnpm@\([0-9][^"+]*\).*/\1/p' package.json | head -n1)"
+          fi
+          v="${v:-10}"
+          prefix="${RUNNER_TEMP:?}/license-check-pnpm"
+          npm install --prefix "$prefix" "pnpm@${v}" --no-audit --no-fund --ignore-scripts --loglevel=error
+          echo "$prefix/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "Installed pnpm@${v}"
+
+      # Production dependencies only (the policy is about what ships), and no
+      # install scripts: the listing needs package manifests, not builds.
+      - name: Install production dependencies (no scripts)
+        id: pnpm-deps
+        if: ${{ steps.detect.outputs.pnpm == 'true' }}
+        working-directory: ${{ inputs.working-directory }}
+        run: pnpm install --frozen-lockfile --prod --ignore-scripts
+
+      - name: List dependency licenses
+        id: list
+        if: ${{ steps.detect.outputs.pnpm == 'true' }}
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP:?}/license-check"
+          mkdir -p "$out"
+          pnpm licenses list --json --prod > "$out/pnpm-licenses.json"
+          echo "file=$out/pnpm-licenses.json" >> "$GITHUB_OUTPUT"
+
+      # On a pull request, read the base branch's exceptions file, so entries
+      # this PR adds are named in a warning. Never fails the job.
+      - name: Read the base branch's exceptions
+        id: base-exceptions
+        if: ${{ steps.detect.outputs.pnpm == 'true' && github.event_name == 'pull_request' }}
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          EXCEPTIONS_FILE: ${{ inputs.exceptions-file }}
+        run: |
+          set -uo pipefail
+          out="${RUNNER_TEMP:?}/license-check/base-exceptions.json"
+          if ! git fetch --quiet --no-tags --depth 1 origin "refs/heads/${BASE_REF}"; then
+            echo "::notice::Could not fetch ${BASE_REF}; not comparing exceptions with the base branch."
+            exit 0
+          fi
+          if git cat-file -e "FETCH_HEAD:${EXCEPTIONS_FILE#./}" 2>/dev/null; then
+            git show "FETCH_HEAD:${EXCEPTIONS_FILE#./}" > "$out"
+          else
+            echo '{"exceptions": []}' > "$out"
+          fi
+          echo "file=$out" >> "$GITHUB_OUTPUT"
+
+      - name: Check licenses against the policy
+        id: classify
+        if: ${{ steps.detect.outputs.pnpm == 'true' }}
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          PNPM_JSON: ${{ steps.list.outputs.file }}
+          EXCEPTIONS_FILE: ${{ inputs.exceptions-file }}
+          BASE_EXCEPTIONS: ${{ steps.base-exceptions.outputs.file }}
+          UNCOVERED: ${{ steps.detect.outputs.uncovered }}
+          WORKDIR: ${{ inputs.working-directory }}
+        run: |
+          set -euo pipefail
+          args=(--pnpm-json "$PNPM_JSON"
+                --exceptions "${GITHUB_WORKSPACE:?}/${EXCEPTIONS_FILE}"
+                --exceptions-display "$EXCEPTIONS_FILE"
+                --not-covered "$UNCOVERED")
+          [ "$WORKDIR" = "." ] || args+=(--label "$WORKDIR")
+          [ -z "${BASE_EXCEPTIONS:-}" ] || args+=(--base-exceptions "$BASE_EXCEPTIONS")
+          [ -z "${GITHUB_STEP_SUMMARY:-}" ] || args+=(--summary "$GITHUB_STEP_SUMMARY")
+          python3 -I "$LICENSE_CHECK" "${args[@]}"

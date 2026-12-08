@@ -1,0 +1,62 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      dual-dep:
+        specifier: file:vendor/dual-dep
+        version: file:vendor/dual-dep
+      gpl-dep:
+        specifier: file:vendor/gpl-dep
+        version: file:vendor/gpl-dep
+      mit-dep:
+        specifier: file:vendor/mit-dep
+        version: file:vendor/mit-dep
+      mpl-dep:
+        specifier: file:vendor/mpl-dep
+        version: file:vendor/mpl-dep
+    devDependencies:
+      devonly:
+        specifier: file:vendor/devonly
+        version: file:vendor/devonly
+
+packages:
+
+  devonly@file:vendor/devonly:
+    resolution: {directory: vendor/devonly, type: directory}
+
+  dual-dep@file:vendor/dual-dep:
+    resolution: {directory: vendor/dual-dep, type: directory}
+
+  gpl-dep@file:vendor/gpl-dep:
+    resolution: {directory: vendor/gpl-dep, type: directory}
+
+  mit-dep@file:vendor/mit-dep:
+    resolution: {directory: vendor/mit-dep, type: directory}
+
+  mpl-dep@file:vendor/mpl-dep:
+    resolution: {directory: vendor/mpl-dep, type: directory}
+
+  nolicense-dep@file:vendor/nolicense-dep:
+    resolution: {directory: vendor/nolicense-dep, type: directory}
+
+snapshots:
+
+  devonly@file:vendor/devonly: {}
+
+  dual-dep@file:vendor/dual-dep: {}
+
+  gpl-dep@file:vendor/gpl-dep: {}
+
+  mit-dep@file:vendor/mit-dep:
+    dependencies:
+      nolicense-dep: file:vendor/nolicense-dep
+
+  mpl-dep@file:vendor/mpl-dep: {}
+
+  nolicense-dep@file:vendor/nolicense-dep: {}

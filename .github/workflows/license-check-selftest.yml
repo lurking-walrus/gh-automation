@@ -1,0 +1,59 @@
+name: License check self-test
+
+# Proves the license check still fails on a license the policy does not allow:
+# runs tests/license-check/run-tests.sh, which runs the shared script
+# (scripts/license-check/) against every policy row, SPDX expressions,
+# exceptions and odd pnpm output, then runs license-check.yml's own steps
+# against a fixture pnpm project (local dependencies, no registry) and checks
+# the workflow's wiring. Runs on every PR/push that touches the check, its
+# script or its tests.
+#
+# GitHub-hosted: this repository is public, so a self-hosted runner would run
+# fork-PR code on the host (see actionlint.yml).
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/license-check.yml"
+      - ".github/workflows/license-check-selftest.yml"
+      - "scripts/license-check/**"
+      - "tests/license-check/**"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/license-check.yml"
+      - ".github/workflows/license-check-selftest.yml"
+      - "scripts/license-check/**"
+      - "tests/license-check/**"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  selftest:
+    name: selftest
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux"]' || '["ubuntu-latest"]') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "24"
+      - name: Install pnpm
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/pnpm" pnpm@10 --no-audit --no-fund --ignore-scripts --loglevel=error
+          echo "$RUNNER_TEMP/pnpm/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Run license check tests
+        env:
+          REQUIRE_ALL: "1"
+        run: tests/license-check/run-tests.sh

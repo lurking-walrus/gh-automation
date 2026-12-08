@@ -1,0 +1,14 @@
+{
+  "name": "fixture-license-check",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "dual-dep": "file:vendor/dual-dep",
+    "gpl-dep": "file:vendor/gpl-dep",
+    "mit-dep": "file:vendor/mit-dep",
+    "mpl-dep": "file:vendor/mpl-dep"
+  },
+  "devDependencies": {
+    "devonly": "file:vendor/devonly"
+  }
+}
