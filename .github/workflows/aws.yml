@@ -1,0 +1,159 @@
+name: AWS (reusable)
+
+# The org's one path for a workflow to act in AWS: deploys, migrations, one-off
+# jobs. Reads and investigation do not come through here; agents do those from
+# lurking-walrus/infra, whose logs are private (see infra's
+# docs/org-wide-aws-access.md).
+#
+#   jobs:
+#     deploy:
+#       uses: lurking-walrus/gh-automation/.github/workflows/aws.yml@v1
+#       permissions:
+#         contents: read
+#         id-token: write
+#       with:
+#         environment: production       # a main-only GitHub environment
+#         node-version: "24"            # optional: set up Node + pnpm install
+#         run: pnpm sst deploy --stage production
+#
+# The role to assume comes from the environment variable AWS_ROLE_ARN on that
+# GitHub environment, never from this file or the caller's, so no account id
+# is written into a public repository.
+#
+# Why this is safe to call from a public repository:
+#   - The `guard` job refuses anything but main and the push, workflow_dispatch
+#     and schedule events, before any job that can ask for an OIDC token runs.
+#     Pull requests (including pull_request_target), comments and workflow_run
+#     never reach AWS.
+#   - Each role in infra trusts this file by its job_workflow_ref
+#     (lurking-walrus/gh-automation/.github/workflows/aws.yml@refs/tags/v1),
+#     so a token minted by any other workflow, even in the same repository and
+#     environment, cannot assume it. The guard here is what that trust relies
+#     on: changing it changes every role's real policy.
+#   - The account id is masked in logs (mask-aws-account-id) and so is the role
+#     ARN. Anything else the command prints is still public on a public
+#     repository: run commands that print deploy results, not data.
+#   - Public callers always run on GitHub-hosted runners; private callers on
+#     the self-hosted fleet unless USE_SELF_HOSTED_RUNNER is exactly 'false'.
+#
+# `run` is executed as written. Callers must not build it from event data
+# (titles, branch names, comment bodies): it runs with AWS credentials.
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: "GitHub environment the job runs in; it must be restricted to main and hold the AWS_ROLE_ARN variable"
+        type: string
+        required: true
+      run:
+        description: "Bash command to run with the role's credentials"
+        type: string
+        required: true
+      region:
+        description: "AWS region"
+        type: string
+        default: "us-east-1"
+      working-directory:
+        description: "Directory the command runs in"
+        type: string
+        default: "."
+      node-version:
+        description: "If set, set up this Node.js version and run pnpm install --frozen-lockfile before the command"
+        type: string
+        default: ""
+      timeout-minutes:
+        description: "Job timeout"
+        type: number
+        default: 30
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  guard:
+    name: Check the trigger
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Refuse anything but main and push, workflow_dispatch or schedule
+        env:
+          REF: ${{ github.ref }}
+          EVENT: ${{ github.event_name }}
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          set -euo pipefail
+          fail=0
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::AWS jobs run only from refs/heads/main, not $REF"
+            fail=1
+          fi
+          case "$EVENT" in
+            push|workflow_dispatch|schedule) ;;
+            *)
+              echo "::error::AWS jobs run only on push, workflow_dispatch or schedule, not $EVENT"
+              fail=1
+              ;;
+          esac
+          if ! [[ "$ENVIRONMENT" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::environment must be a plain GitHub environment name"
+            fail=1
+          fi
+          exit "$fail"
+
+  run:
+    name: Run in AWS (${{ inputs.environment }})
+    needs: guard
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
+    environment: ${{ inputs.environment }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    concurrency:
+      group: aws-${{ github.repository }}-${{ inputs.environment }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Read the role from the environment
+        id: role
+        env:
+          ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$ROLE_ARN" =~ ^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$ ]]; then
+            echo "::error::Set the variable AWS_ROLE_ARN on this GitHub environment to the role infra created for it"
+            exit 1
+          fi
+          echo "::add-mask::$ROLE_ARN"
+          echo "arn=$ROLE_ARN" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - if: inputs.node-version != ''
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - if: inputs.node-version != ''
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: ${{ inputs.node-version }}
+      - if: inputs.node-version != ''
+        working-directory: ${{ inputs.working-directory }}
+        run: pnpm install --frozen-lockfile
+
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ steps.role.outputs.arn }}
+          role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}
+          aws-region: ${{ inputs.region }}
+          mask-aws-account-id: true
+
+      - name: Run
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          AWS_RUN: ${{ inputs.run }}
+        run: bash -euo pipefail -c "$AWS_RUN"
