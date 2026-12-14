@@ -461,6 +461,52 @@ PR) and odd pnpm output, then runs the workflow's own steps (extracted by step
 id) against a fixture pnpm project whose dependencies are local directories,
 so no registry is needed. `license-check-selftest.yml` runs it in CI.
 
+### `aws.yml`
+The org's one path for a workflow to act in AWS (deploys, migrations, one-off
+jobs), from public and private repositories alike. Reads and investigation are
+not done here: agents do those from the private `lurking-walrus/infra`
+repository, whose logs are private. The design and how to add a role are in
+infra's `docs/org-wide-aws-access.md`.
+
+```yaml
+# .github/workflows/deploy.yml in a consuming repo
+name: Deploy
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  deploy:
+    uses: lurking-walrus/gh-automation/.github/workflows/aws.yml@v1
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      environment: production     # main-only GitHub environment
+      node-version: "24"          # optional: Node + pnpm install first
+      run: pnpm sst deploy --stage production
+```
+
+What it enforces:
+
+- **Main and three events only.** A `guard` job fails the run unless the ref is
+  `refs/heads/main` and the event is `push`, `workflow_dispatch` or `schedule`.
+  It runs before the job that can request an OIDC token, so pull requests,
+  `pull_request_target`, comments and `workflow_run` never reach AWS.
+- **The role comes from the environment.** `AWS_ROLE_ARN` is an environment
+  variable on the caller's GitHub environment; nothing account-specific is
+  written into a workflow file. The ARN and the account id are masked in logs.
+- **Roles trust this file, not the repository.** Each role in infra pins
+  `job_workflow_ref` to `lurking-walrus/gh-automation/.github/workflows/aws.yml@refs/tags/v1`,
+  so only this workflow, with its guard, can assume it. A change to the guard
+  is a change to every role's real policy: review it that way.
+- **Public logs stay public.** On a public repository, anything the command
+  prints is readable by anyone. Run commands that print deploy results, not
+  data.
+
+`run` is executed as written with the role's credentials, so never build it
+from event data such as titles, branch names or comment bodies.
+
 ### `python-ci.yml`
 Standardized Python CI for `python-template`-derived repos: ruff lint + format
 check, pyright type-check, and pytest — all in **one job** to keep billed
