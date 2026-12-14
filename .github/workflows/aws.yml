@@ -3,7 +3,7 @@ name: AWS (reusable)
 # The org's one path for a workflow to act in AWS: deploys, migrations, one-off
 # jobs. Reads and investigation do not come through here; agents do those from
 # lurking-walrus/infra, whose logs are private (see infra's
-# docs/org-wide-aws-access.md).
+# infra/aws-app-roles/README.md).
 #
 #   jobs:
 #     deploy:
@@ -18,7 +18,14 @@ name: AWS (reusable)
 #
 # The role to assume comes from the environment variable AWS_ROLE_ARN on that
 # GitHub environment, never from this file or the caller's, so no account id
-# is written into a public repository.
+# is written into a public repository. A caller that already keeps the ARN in
+# a secret passes `secrets: inherit` and names it in `role-arn-secret`.
+#
+# A command that needs more than Node (an OpenTofu deploy, a Python bundle)
+# asks for its tools with python-version, uv and opentofu-version, and for its
+# settings by name with secret-env and var-env, which export those caller
+# secrets and variables to the command's environment. Names ending in `?` may
+# be empty; any other empty name fails the run before the command starts.
 #
 # Why this is safe to call from a public repository:
 #   - The `guard` job refuses anything but main and the push, workflow_dispatch
@@ -66,6 +73,30 @@ on:
         description: "Job timeout"
         type: number
         default: 30
+      role-arn-secret:
+        description: "Name of a caller secret holding the role ARN, used when the environment has no AWS_ROLE_ARN variable (needs secrets: inherit)"
+        type: string
+        default: ""
+      python-version:
+        description: "If set, set up this Python version"
+        type: string
+        default: ""
+      uv:
+        description: "Set up uv"
+        type: boolean
+        default: false
+      opentofu-version:
+        description: "If set, set up this OpenTofu version (or latest), without the output wrapper"
+        type: string
+        default: ""
+      secret-env:
+        description: "Caller secrets to export to the command, by name, separated by spaces or new lines; NAME? may be empty (needs secrets: inherit)"
+        type: string
+        default: ""
+      var-env:
+        description: "Caller variables to export to the command, by name, separated by spaces or new lines; NAME? may be empty"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -121,11 +152,11 @@ jobs:
       - name: Read the role from the environment
         id: role
         env:
-          ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          ROLE_ARN: ${{ vars.AWS_ROLE_ARN || (inputs.role-arn-secret != '' && secrets[inputs.role-arn-secret]) || '' }}
         run: |
           set -euo pipefail
           if ! [[ "$ROLE_ARN" =~ ^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$ ]]; then
-            echo "::error::Set the variable AWS_ROLE_ARN on this GitHub environment to the role infra created for it"
+            echo "::error::Set the variable AWS_ROLE_ARN on this GitHub environment to the role infra created for it, or name the secret that holds it in role-arn-secret"
             exit 1
           fi
           echo "::add-mask::$ROLE_ARN"
@@ -145,12 +176,77 @@ jobs:
         working-directory: ${{ inputs.working-directory }}
         run: pnpm install --frozen-lockfile
 
+      - if: inputs.python-version != ''
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: ${{ inputs.python-version }}
+      - if: inputs.uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - if: inputs.opentofu-version != ''
+        uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2
+        with:
+          tofu_version: ${{ inputs.opentofu-version }}
+          # The wrapper echoes the command line into stdout, which corrupts
+          # `tofu show -json` output a deploy may read.
+          tofu_wrapper: false
+
       - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ steps.role.outputs.arn }}
           role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}
           aws-region: ${{ inputs.region }}
           mask-aws-account-id: true
+
+      # Exports only the names the caller listed. Names that could change how
+      # the runner, the shell or the AWS credentials behave are refused, and
+      # values are never printed (secrets stay masked by the runner).
+      - name: Export the named secrets and variables
+        if: inputs.secret-env != '' || inputs.var-env != ''
+        env:
+          SECRET_NAMES: ${{ inputs.secret-env }}
+          VAR_NAMES: ${{ inputs.var-env }}
+          SECRETS_JSON: ${{ toJSON(secrets) }}
+          VARS_JSON: ${{ toJSON(vars) }}
+        run: |
+          python3 -I - <<'PY'
+          import json, os, re, secrets as rnd, sys
+
+          RESERVED_PREFIXES = ("GITHUB_", "ACTIONS_", "RUNNER_", "AWS_", "INPUT_", "STATE_")
+          RESERVED = {
+              "PATH", "HOME", "SHELL", "ENV", "BASH_ENV", "IFS", "PS4", "SHELLOPTS",
+              "BASHOPTS", "LD_PRELOAD", "LD_LIBRARY_PATH", "NODE_OPTIONS",
+              "PYTHONPATH", "PYTHONSTARTUP", "CI",
+          }
+          sources = [
+              ("secret", os.environ.get("SECRET_NAMES", ""), json.loads(os.environ.get("SECRETS_JSON") or "{}") or {}),
+              ("variable", os.environ.get("VAR_NAMES", ""), json.loads(os.environ.get("VARS_JSON") or "{}") or {}),
+          ]
+          fail = False
+          lines = []
+          for kind, names, values in sources:
+              for raw in names.split():
+                  optional = raw.endswith("?")
+                  name = raw[:-1] if optional else raw
+                  if not re.fullmatch(r"[A-Z][A-Z0-9_]*", name) or name in RESERVED or name.startswith(RESERVED_PREFIXES):
+                      print(f"::error::{kind} name {name!r} cannot be exported")
+                      fail = True
+                      continue
+                  value = values.get(name) or ""
+                  if not value:
+                      if optional:
+                          print(f"{kind} {name} is empty; left unset")
+                          continue
+                      print(f"::error::{kind} {name} is empty or not passed to this workflow. Nothing was run.")
+                      fail = True
+                      continue
+                  delim = f"EOF_{rnd.token_hex(16)}"
+                  lines.append(f"{name}<<{delim}\n{value}\n{delim}\n")
+                  print(f"exported {kind} {name}")
+          if fail:
+              sys.exit(1)
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as fh:
+              fh.writelines(lines)
+          PY
 
       - name: Run
         working-directory: ${{ inputs.working-directory }}

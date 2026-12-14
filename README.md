@@ -466,7 +466,7 @@ The org's one path for a workflow to act in AWS (deploys, migrations, one-off
 jobs), from public and private repositories alike. Reads and investigation are
 not done here: agents do those from the private `lurking-walrus/infra`
 repository, whose logs are private. The design and how to add a role are in
-infra's `docs/org-wide-aws-access.md`.
+infra's `infra/aws-app-roles/README.md`.
 
 ```yaml
 # .github/workflows/deploy.yml in a consuming repo
@@ -506,6 +506,34 @@ What it enforces:
 
 `run` is executed as written with the role's credentials, so never build it
 from event data such as titles, branch names or comment bodies.
+
+A deploy that needs more than Node asks for it by input:
+
+| Input | What it does |
+| --- | --- |
+| `role-arn-secret` | Name of a caller secret holding the role ARN, read when the environment has no `AWS_ROLE_ARN` variable. Needs `secrets: inherit`. |
+| `python-version`, `uv` | Set up Python and uv. |
+| `opentofu-version` | Set up OpenTofu (`latest` or a version), without the output wrapper. |
+| `secret-env`, `var-env` | Caller secrets and variables, by name, exported to `run`'s environment. `NAME?` may be empty; any other empty name fails the run before `run` starts. Names starting `GITHUB_`, `ACTIONS_`, `RUNNER_` or `AWS_`, and shell or loader names such as `PATH` or `LD_PRELOAD`, are refused. |
+
+```yaml
+jobs:
+  deploy:
+    uses: lurking-walrus/gh-automation/.github/workflows/aws.yml@v1
+    permissions:
+      contents: read
+      id-token: write
+    secrets: inherit
+    with:
+      environment: production
+      region: us-west-2
+      role-arn-secret: AWS_DEPLOY_ROLE_ARN
+      python-version: "3.14"
+      uv: true
+      opentofu-version: latest
+      secret-env: TF_VAR_WHISKER_SECRET_ARN TF_STATE_BUCKET TF_VAR_ALARM_EMAIL?
+      run: bash scripts/deploy.sh
+```
 
 ### `python-ci.yml`
 Standardized Python CI for `python-template`-derived repos: ruff lint + format
