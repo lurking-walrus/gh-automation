@@ -16,16 +16,18 @@ name: AWS (reusable)
 #         node-version: "24"            # optional: set up Node + pnpm install
 #         run: pnpm sst deploy --stage production
 #
-# The role to assume comes from the environment variable AWS_ROLE_ARN on that
-# GitHub environment, never from this file or the caller's, so no account id
-# is written into a public repository. A caller that already keeps the ARN in
-# a secret passes `secrets: inherit` and names it in `role-arn-secret`.
+# The role to assume comes from the caller's settings, never from this file or
+# the caller's, so no account id is written into a repository. A private
+# repository may set the variable AWS_ROLE_ARN on that GitHub environment. A
+# public one keeps the ARN in a secret, passes `secrets: inherit` and names it
+# in `role-arn-secret`, because a variable's value prints in the public log.
 #
 # A command that needs more than Node (an OpenTofu deploy, a Python bundle)
 # asks for its tools with python-version, uv and opentofu-version, and for its
 # settings by name with secret-env and var-env, which export those caller
-# secrets and variables to the command's environment. Names ending in `?` may
-# be empty; any other empty name fails the run before the command starts.
+# secrets and variables to the command's environment (at most 10 of each,
+# each read by its own name). Names ending in `?` may be empty; any other
+# empty name fails the run before the command starts.
 #
 # Why this is safe to call from a public repository:
 #   - The `guard` job refuses anything but main and the push, workflow_dispatch
@@ -74,7 +76,7 @@ on:
         type: number
         default: 30
       role-arn-secret:
-        description: "Name of a caller secret holding the role ARN, used when the environment has no AWS_ROLE_ARN variable (needs secrets: inherit)"
+        description: "Name of a caller secret holding the role ARN; required on a public repository, and on a private one used when the environment has no AWS_ROLE_ARN variable (needs secrets: inherit)"
         type: string
         default: ""
       python-version:
@@ -90,11 +92,11 @@ on:
         type: string
         default: ""
       secret-env:
-        description: "Caller secrets to export to the command, by name, separated by spaces or new lines; NAME? may be empty (needs secrets: inherit)"
+        description: "Up to 10 caller secrets to export to the command, by name, separated by spaces or new lines; NAME? may be empty (needs secrets: inherit)"
         type: string
         default: ""
       var-env:
-        description: "Caller variables to export to the command, by name, separated by spaces or new lines; NAME? may be empty"
+        description: "Up to 10 caller variables to export to the command, by name, separated by spaces or new lines; NAME? may be empty"
         type: string
         default: ""
 
@@ -110,6 +112,8 @@ jobs:
     name: Check the trigger
     runs-on: ubuntu-latest
     permissions: {}
+    outputs:
+      private: ${{ steps.visibility.outputs.private }}
     steps:
       - name: Refuse anything but main and push, workflow_dispatch or schedule
         env:
@@ -136,10 +140,29 @@ jobs:
           fi
           exit "$fail"
 
+      # A schedule event carries no repository in its payload, so the
+      # visibility is read from the API when the event does not say. Anything
+      # but a clear "private" is treated as public.
+      - name: Read the repository's visibility
+        id: visibility
+        env:
+          EVENT_PRIVATE: ${{ github.event.repository.private }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          private="$EVENT_PRIVATE"
+          if [ -z "$private" ]; then
+            private="$(gh api "repos/$REPO" --jq .private 2>/dev/null || true)"
+          fi
+          [ "$private" = "true" ] || private=false
+          echo "private=$private" >> "$GITHUB_OUTPUT"
+          echo "private repository: $private"
+
   run:
     name: Run in AWS (${{ inputs.environment }})
     needs: guard
-    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && needs.guard.outputs.private == 'true' && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
     environment: ${{ inputs.environment }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     concurrency:
@@ -149,10 +172,19 @@ jobs:
       contents: read
       id-token: write
     steps:
+      # A variable's value prints in the step log, and the ARN holds the
+      # account id, so a public repository must keep the ARN in a secret. This
+      # check reads the variable only in its condition, which is never logged.
+      - name: Refuse a role ARN variable on a public repository
+        if: needs.guard.outputs.private != 'true' && vars.AWS_ROLE_ARN != ''
+        run: |
+          echo "::error::On a public repository the role ARN must be a secret, because a variable's value prints in the public log. Move AWS_ROLE_ARN to a secret and name it in role-arn-secret."
+          exit 1
+
       - name: Read the role from the environment
         id: role
         env:
-          ROLE_ARN: ${{ vars.AWS_ROLE_ARN || (inputs.role-arn-secret != '' && secrets[inputs.role-arn-secret]) || '' }}
+          ROLE_ARN: ${{ (needs.guard.outputs.private == 'true' && vars.AWS_ROLE_ARN) || (inputs.role-arn-secret != '' && secrets[inputs.role-arn-secret]) || '' }}
         run: |
           set -euo pipefail
           if ! [[ "$ROLE_ARN" =~ ^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$ ]]; then
@@ -197,51 +229,100 @@ jobs:
           aws-region: ${{ inputs.region }}
           mask-aws-account-id: true
 
-      # Exports only the names the caller listed. Names that could change how
-      # the runner, the shell or the AWS credentials behave are refused, and
-      # values are never printed (secrets stay masked by the runner).
-      - name: Export the named secrets and variables
+      # Exports only the names the caller listed, at most 10 of each. The
+      # names are checked first, then each value is read by its own name, so the
+      # step log shows only what was asked for: never the caller's other
+      # variables or the names of its other secrets. Secret values stay masked;
+      # a named variable's value is visible in the log, as variables are.
+      # Names that could change how the runner, the shell or the AWS
+      # credentials behave are refused.
+      - name: Check the names to export
+        id: names
         if: inputs.secret-env != '' || inputs.var-env != ''
         env:
           SECRET_NAMES: ${{ inputs.secret-env }}
           VAR_NAMES: ${{ inputs.var-env }}
-          SECRETS_JSON: ${{ toJSON(secrets) }}
-          VARS_JSON: ${{ toJSON(vars) }}
         run: |
           python3 -I - <<'PY'
-          import json, os, re, secrets as rnd, sys
+          import json, os, re, sys
 
+          SLOTS = 10
           RESERVED_PREFIXES = ("GITHUB_", "ACTIONS_", "RUNNER_", "AWS_", "INPUT_", "STATE_")
           RESERVED = {
               "PATH", "HOME", "SHELL", "ENV", "BASH_ENV", "IFS", "PS4", "SHELLOPTS",
               "BASHOPTS", "LD_PRELOAD", "LD_LIBRARY_PATH", "NODE_OPTIONS",
               "PYTHONPATH", "PYTHONSTARTUP", "CI",
           }
-          sources = [
-              ("secret", os.environ.get("SECRET_NAMES", ""), json.loads(os.environ.get("SECRETS_JSON") or "{}") or {}),
-              ("variable", os.environ.get("VAR_NAMES", ""), json.loads(os.environ.get("VARS_JSON") or "{}") or {}),
-          ]
           fail = False
-          lines = []
-          for kind, names, values in sources:
-              for raw in names.split():
+          plan = []
+          out = []
+          for kind, key, env in (("secret", "s", "SECRET_NAMES"), ("variable", "v", "VAR_NAMES")):
+              seen = []
+              for raw in os.environ.get(env, "").split():
                   optional = raw.endswith("?")
                   name = raw[:-1] if optional else raw
                   if not re.fullmatch(r"[A-Z][A-Z0-9_]*", name) or name in RESERVED or name.startswith(RESERVED_PREFIXES):
                       print(f"::error::{kind} name {name!r} cannot be exported")
                       fail = True
                       continue
-                  value = values.get(name) or ""
-                  if not value:
-                      if optional:
-                          print(f"{kind} {name} is empty; left unset")
-                          continue
-                      print(f"::error::{kind} {name} is empty or not passed to this workflow. Nothing was run.")
-                      fail = True
+                  if name in seen:
                       continue
-                  delim = f"EOF_{rnd.token_hex(16)}"
-                  lines.append(f"{name}<<{delim}\n{value}\n{delim}\n")
-                  print(f"exported {kind} {name}")
+                  seen.append(name)
+                  plan.append({"kind": kind, "slot": f"{key.upper()}{len(seen)}", "name": name, "optional": optional})
+                  out.append(f"{key}{len(seen)}={name}")
+              if len(seen) > SLOTS:
+                  print(f"::error::at most {SLOTS} {kind} names can be exported, not {len(seen)}")
+                  fail = True
+          if fail:
+              sys.exit(1)
+          out.append("plan=" + json.dumps(plan))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write("\n".join(out) + "\n")
+          PY
+
+      - name: Export the named secrets and variables
+        if: inputs.secret-env != '' || inputs.var-env != ''
+        env:
+          PLAN: ${{ steps.names.outputs.plan }}
+          S1: ${{ steps.names.outputs.s1 != '' && secrets[steps.names.outputs.s1] || '' }}
+          S2: ${{ steps.names.outputs.s2 != '' && secrets[steps.names.outputs.s2] || '' }}
+          S3: ${{ steps.names.outputs.s3 != '' && secrets[steps.names.outputs.s3] || '' }}
+          S4: ${{ steps.names.outputs.s4 != '' && secrets[steps.names.outputs.s4] || '' }}
+          S5: ${{ steps.names.outputs.s5 != '' && secrets[steps.names.outputs.s5] || '' }}
+          S6: ${{ steps.names.outputs.s6 != '' && secrets[steps.names.outputs.s6] || '' }}
+          S7: ${{ steps.names.outputs.s7 != '' && secrets[steps.names.outputs.s7] || '' }}
+          S8: ${{ steps.names.outputs.s8 != '' && secrets[steps.names.outputs.s8] || '' }}
+          S9: ${{ steps.names.outputs.s9 != '' && secrets[steps.names.outputs.s9] || '' }}
+          S10: ${{ steps.names.outputs.s10 != '' && secrets[steps.names.outputs.s10] || '' }}
+          V1: ${{ steps.names.outputs.v1 != '' && vars[steps.names.outputs.v1] || '' }}
+          V2: ${{ steps.names.outputs.v2 != '' && vars[steps.names.outputs.v2] || '' }}
+          V3: ${{ steps.names.outputs.v3 != '' && vars[steps.names.outputs.v3] || '' }}
+          V4: ${{ steps.names.outputs.v4 != '' && vars[steps.names.outputs.v4] || '' }}
+          V5: ${{ steps.names.outputs.v5 != '' && vars[steps.names.outputs.v5] || '' }}
+          V6: ${{ steps.names.outputs.v6 != '' && vars[steps.names.outputs.v6] || '' }}
+          V7: ${{ steps.names.outputs.v7 != '' && vars[steps.names.outputs.v7] || '' }}
+          V8: ${{ steps.names.outputs.v8 != '' && vars[steps.names.outputs.v8] || '' }}
+          V9: ${{ steps.names.outputs.v9 != '' && vars[steps.names.outputs.v9] || '' }}
+          V10: ${{ steps.names.outputs.v10 != '' && vars[steps.names.outputs.v10] || '' }}
+        run: |
+          python3 -I - <<'PY'
+          import json, os, secrets as rnd, sys
+
+          fail = False
+          lines = []
+          for item in json.loads(os.environ["PLAN"]):
+              kind, name = item["kind"], item["name"]
+              value = os.environ.get(item["slot"], "")
+              if not value:
+                  if item["optional"]:
+                      print(f"{kind} {name} is empty; left unset")
+                      continue
+                  print(f"::error::{kind} {name} is empty or not passed to this workflow. Nothing was run.")
+                  fail = True
+                  continue
+              delim = f"EOF_{rnd.token_hex(16)}"
+              lines.append(f"{name}<<{delim}\n{value}\n{delim}\n")
+              print(f"exported {kind} {name}")
           if fail:
               sys.exit(1)
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as fh:
