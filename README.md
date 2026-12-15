@@ -520,6 +520,12 @@ What it enforces:
 `run` is executed as written with the role's credentials, so never build it
 from event data such as titles, branch names or comment bodies.
 
+**Self-test.** `tests/aws-guard/run-tests.sh` runs the guard step's own script
+with every allowed and refused ref, event and environment name, and checks that
+the job that asks AWS for credentials needs the guard and that the guard job
+holds no token permissions. `aws-guard-selftest.yml` runs it on every change to
+`aws.yml`.
+
 A deploy that needs more than Node asks for it by input:
 
 | Input | What it does |

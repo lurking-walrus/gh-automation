@@ -1,0 +1,47 @@
+name: AWS guard self-test
+
+# Proves aws.yml still refuses to run from a pull request, a ref other than
+# main or an event other than push, workflow_dispatch or schedule, before any
+# credential exists: runs tests/aws-guard/run-tests.sh, which runs the guard
+# step's own script and checks that the job asking AWS for credentials needs
+# the guard. Runs on every PR/push that touches aws.yml or its tests.
+#
+# GitHub-hosted: this repository is public, so a self-hosted runner would run
+# fork-PR code on the host (see actionlint.yml).
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/aws.yml"
+      - ".github/workflows/aws-guard-selftest.yml"
+      - "tests/aws-guard/**"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/aws.yml"
+      - ".github/workflows/aws-guard-selftest.yml"
+      - "tests/aws-guard/**"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  selftest:
+    name: selftest
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux"]' || '["ubuntu-latest"]') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Run AWS guard tests
+        run: tests/aws-guard/run-tests.sh
