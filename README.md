@@ -499,9 +499,16 @@ What it enforces:
   `refs/heads/main` and the event is `push`, `workflow_dispatch` or `schedule`.
   It runs before the job that can request an OIDC token, so pull requests,
   `pull_request_target`, comments and `workflow_run` never reach AWS.
-- **The role comes from the environment.** `AWS_ROLE_ARN` is an environment
-  variable on the caller's GitHub environment; nothing account-specific is
-  written into a workflow file. The ARN and the account id are masked in logs.
+- **The role comes from the environment.** On a private repository it can be
+  the variable `AWS_ROLE_ARN` on the caller's GitHub environment. On a public
+  repository it must be a secret named in `role-arn-secret`, because a
+  variable's value prints in the log; the run fails before anything prints if
+  a public repository sets the variable. Nothing account-specific is written
+  into a workflow file, and the ARN and the account id are masked in logs.
+- **Only named settings reach the log.** `secret-env` and `var-env` values are
+  read one name at a time, so the log never lists the caller's other variables
+  or the names of its other secrets. A named variable's value is visible, as
+  variables always are; put anything sensitive in a secret.
 - **Roles trust this file, not the repository.** Each role in infra pins
   `job_workflow_ref` to `lurking-walrus/gh-automation/.github/workflows/aws.yml@refs/tags/v1`,
   so only this workflow, with its guard, can assume it. A change to the guard
@@ -517,10 +524,10 @@ A deploy that needs more than Node asks for it by input:
 
 | Input | What it does |
 | --- | --- |
-| `role-arn-secret` | Name of a caller secret holding the role ARN, read when the environment has no `AWS_ROLE_ARN` variable. Needs `secrets: inherit`. |
+| `role-arn-secret` | Name of a caller secret holding the role ARN, required on a public repository, and on a private one read when the environment has no `AWS_ROLE_ARN` variable. Needs `secrets: inherit`. |
 | `python-version`, `uv` | Set up Python and uv. |
 | `opentofu-version` | Set up OpenTofu (`latest` or a version), without the output wrapper. |
-| `secret-env`, `var-env` | Caller secrets and variables, by name, exported to `run`'s environment. `NAME?` may be empty; any other empty name fails the run before `run` starts. Names starting `GITHUB_`, `ACTIONS_`, `RUNNER_` or `AWS_`, and shell or loader names such as `PATH` or `LD_PRELOAD`, are refused. |
+| `secret-env`, `var-env` | Caller secrets and variables, by name, exported to `run`'s environment, at most 10 of each. `NAME?` may be empty; any other empty name fails the run before `run` starts. Names starting `GITHUB_`, `ACTIONS_`, `RUNNER_` or `AWS_`, and shell or loader names such as `PATH` or `LD_PRELOAD`, are refused. |
 
 ```yaml
 jobs:
