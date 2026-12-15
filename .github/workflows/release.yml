@@ -1,0 +1,84 @@
+name: Release
+
+# Cuts a release of this repo's reusable workflows by running
+# scripts/release.sh on main: an immutable `vX.Y.Z` tag plus the floating
+# major tag `vX` that callers pin (`@v1`).
+#
+# Run it from the Actions tab (or `gh workflow run release.yml -f
+# version=v1.3.0`). Only people with write access can dispatch a workflow,
+# and the run refuses anything but main, so this is the same release a
+# maintainer would cut from a clean local checkout, without needing one.
+#
+# The tags are pushed with this run's own token. Pushes made with it do not
+# trigger other workflows, which is fine here: nothing runs on tag pushes.
+#
+# GitHub-hosted on purpose: this repository is public (see actionlint.yml).
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, like v1.3.0. The major tag (v1) moves to it."
+        required: true
+        type: string
+      dry-run:
+        description: "Print what would happen and push nothing"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    name: Release ${{ inputs.version }}
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          # release.sh checks that the new tag does not exist yet, so it
+          # needs every tag, and the full history to tag the right commit.
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Cut the release
+        env:
+          VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::version must look like vX.Y.Z, got '$VERSION'"
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          args=("$VERSION")
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          scripts/release.sh "${args[@]}"
+
+      - name: Summary
+        if: success() && !inputs.dry-run
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          {
+            echo "### Released $VERSION"
+            echo
+            echo "\`${VERSION%%.*}\` now points at $(git rev-parse --short HEAD)."
+          } >> "$GITHUB_STEP_SUMMARY"

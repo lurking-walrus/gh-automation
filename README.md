@@ -31,7 +31,13 @@ moved to the latest `vX.y.z` on each release — the same convention most GitHub
 Actions use. **Callers should pin to `@v1`**, not `@main`: `@main` changes the
 instant a commit lands here, with no review step on the consumer's side, while
 `@v1` only moves when a release is deliberately cut. `scripts/release.sh` cuts
-releases; see its `--help` for usage.
+releases; see its `--help` for usage. The **Release** workflow
+(`.github/workflows/release.yml`) runs that same script on `main` from the
+Actions tab, so a release needs no local checkout:
+
+```bash
+gh workflow run release.yml -R lurking-walrus/gh-automation -f version=v1.3.0
+```
 
 ## Workflows
 
