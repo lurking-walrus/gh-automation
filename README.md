@@ -192,10 +192,10 @@ Pull requests, Workflows: write; plus Checks and Commit statuses: read for the
 Dependabot wait) and merges with it. The key is both an org Actions secret and
 an org Dependabot secret under the same name, so neither workflow needs a
 per-repo secret. The design and the owner's setup steps live in
-Lurking-Walrus/.github-private `docs/GITHUB-AUTOMATION-APP.md`.
+Lurking-Walrus/gh-automation-private `docs/GITHUB-AUTOMATION-APP.md`.
 
 The `AUTOMERGE_TOKEN` personal access token these workflows used to fall back
-to is no longer read (Lurking-Walrus/.github-private#368). The secret input is
+to is no longer read (Lurking-Walrus/gh-automation-private#368). The secret input is
 still declared, so a caller that passes it keeps validating; remove it from
 callers.
 

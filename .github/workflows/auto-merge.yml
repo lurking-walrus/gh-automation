@@ -40,9 +40,9 @@ name: Auto-merge (reusable)
 # (both org-wide in Lurking-Walrus), it mints a one-hour installation token
 # for the caller's repository only, with Contents, Pull requests and Workflows
 # write, and enables auto-merge with it. The merge is then made by the App's
-# bot and push workflows run. See Lurking-Walrus/.github-private
+# bot and push workflows run. See Lurking-Walrus/gh-automation-private
 # docs/GITHUB-AUTOMATION-APP.md. (The AUTOMERGE_TOKEN PAT this replaced is no
-# longer read; .github-private#368.)
+# longer read; gh-automation-private#368.)
 #
 # Without the App this falls back to GITHUB_TOKEN and warns. Set
 # `require-token: true` in any repo whose push workflows deploy or publish:
@@ -63,7 +63,7 @@ on:
         default: false
     secrets:
       AUTOMERGE_TOKEN:
-        description: "Deprecated and ignored: the PAT fallback was removed (Lurking-Walrus/.github-private#368). Still declared so a caller that passes it keeps validating; drop it from callers."
+        description: "Deprecated and ignored: the PAT fallback was removed (Lurking-Walrus/gh-automation-private#368). Still declared so a caller that passes it keeps validating; drop it from callers."
         required: false
       AUTOMATION_APP_PRIVATE_KEY:
         description: "Private key of the org automation GitHub App. Used with the AUTOMATION_APP_CLIENT_ID variable."
