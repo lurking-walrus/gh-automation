@@ -36,8 +36,11 @@
 #   --checks <csv>         Required status-check contexts, comma-separated
 #                          (default: "ci,lockfile / integrity")
 #   --ruleset-name <name>  Ruleset name (default: "main")
-#   --ref <ref>            gh-automation ref the caller files pin to
+#   --ref <ref>            Ref the caller files pin to
 #                          (default: "v1"; see README's Versioning section)
+#   --source <owner/repo>  Repository hosting the reusable workflows (default:
+#                          this script's own checkout's origin, so a fork
+#                          stamps its own name)
 #   --no-files             Skip writing files; only apply repo settings
 #   --dry-run              Print what would happen; make no changes
 #   -h, --help             Show this help
@@ -48,6 +51,7 @@ RULESET_NAME="main"
 CHECKS_CSV="ci,lockfile / integrity"
 REPO=""
 REF="v1"
+SOURCE=""
 WRITE_FILES=1
 DRY_RUN=0
 
@@ -58,6 +62,7 @@ while [ $# -gt 0 ]; do
 		--repo) REPO="${2:?}"; shift 2 ;;
 		--checks) CHECKS_CSV="${2:?}"; shift 2 ;;
 		--ruleset-name) RULESET_NAME="${2:?}"; shift 2 ;;
+		--source) SOURCE="${2:?}"; shift 2 ;;
 		--ref) REF="${2:?}"; shift 2 ;;
 		--no-files) WRITE_FILES=0; shift ;;
 		--dry-run) DRY_RUN=1; shift ;;
@@ -74,9 +79,19 @@ if [ -z "$REPO" ]; then
 	REPO="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
 fi
 
+if [ -z "$SOURCE" ]; then
+	# owner/repo from this script's own checkout (https or ssh remote).
+	origin="$(git -C "$(dirname "$0")" remote get-url origin)"
+	SOURCE="$(printf '%s\n' "$origin" | sed -E 's#^(https?://[^/]+/|git@[^:]+:|ssh://git@[^/]+/)##; s#\.git$##')"
+fi
+case "$SOURCE" in
+	*/*) ;;
+	*) echo "error: could not tell which repository hosts the workflows (got '$SOURCE'); pass --source owner/repo" >&2; exit 2 ;;
+esac
+
 echo "Onboarding $REPO"
 echo "  required checks: $CHECKS_CSV"
-echo "  gh-automation ref: $REF"
+echo "  workflows: $SOURCE@$REF"
 [ "$DRY_RUN" -eq 1 ] && echo "  (dry run — no changes will be made)"
 
 run() { if [ "$DRY_RUN" -eq 1 ]; then echo "  would run: $*"; else "$@"; fi; }
@@ -120,7 +135,7 @@ permissions:
 
 jobs:
   automerge:
-    uses: lurking-walrus/gh-automation/.github/workflows/dependabot-auto-merge.yml@$REF
+    uses: $SOURCE/.github/workflows/dependabot-auto-merge.yml@$REF
     with:
       # Fail rather than fall back to GITHUB_TOKEN: a merge enabled with
       # GITHUB_TOKEN lands on main without triggering this repo's push
@@ -129,7 +144,7 @@ jobs:
     # No \`secrets: inherit\` — pass the one secret by name. The automation
     # App's key is an org *Dependabot* secret; this workflow runs as
     # dependabot[bot], which cannot read Actions secrets. See
-    # lurking-walrus/gh-automation README.
+    # $SOURCE README.
     secrets:
       AUTOMATION_APP_PRIVATE_KEY: \${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
 YAML
@@ -152,7 +167,7 @@ concurrency:
 
 jobs:
   lockfile:
-    uses: lurking-walrus/gh-automation/.github/workflows/lockfile-guard.yml@$REF
+    uses: $SOURCE/.github/workflows/lockfile-guard.yml@$REF
 YAML
 
 	# dependabot.yml: detect the repo's ecosystems so the config is useful out of

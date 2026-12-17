@@ -186,16 +186,17 @@ Both auto-merge workflows use an installation token from the org's
       AUTOMATION_APP_PRIVATE_KEY: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
 ```
 
-When that secret and the org variable `AUTOMATION_APP_CLIENT_ID` are both set,
+When that secret and the org variable `AUTOMATION_APP_CLIENT_ID` are both set
+(or the `app-client-id` input, for an org whose variable has another name),
 the job mints a one-hour token for the caller's repository only (Contents,
 Pull requests, Workflows: write; plus Checks and Commit statuses: read for the
 Dependabot wait) and merges with it. The key is both an org Actions secret and
 an org Dependabot secret under the same name, so neither workflow needs a
-per-repo secret. The design and the owner's setup steps live in
-Lurking-Walrus/gh-automation-private `docs/GITHUB-AUTOMATION-APP.md`.
+per-repo secret. Another org installs its own App with those permissions and
+sets the same two names (or passes `app-client-id`).
 
 The `AUTOMERGE_TOKEN` personal access token these workflows used to fall back
-to is no longer read (Lurking-Walrus/gh-automation-private#368). The secret input is
+to is no longer read: the App token is the only credential. The secret input is
 still declared, so a caller that passes it keeps validating; remove it from
 callers.
 
@@ -247,6 +248,7 @@ jobs:
     #   merge-base: true
     #   strict-only: false       # true = strict parse only (the push backstop)
     #   tooling-ref: ""          # default: the ref you pinned this workflow to
+    #   tooling-repository: ""   # default: the owner/repo you pinned this workflow to
 ```
 
 Required-check context: **`lockfile / integrity`**.
@@ -260,9 +262,13 @@ close it.
 [`scripts/lockfile-check/lockfile-check.sh`](scripts/lockfile-check/lockfile-check.sh)
 (+ `lockfile_strict.py`), used by both this workflow and the auto-merge
 pre-merge re-check. A reusable workflow cannot read its own repo's files, so
-each workflow fetches that script with plain `git` at the ref the caller
-pinned it to (read from the caller's workflow file; full 40-char SHAs, tags
-and branches all work), or at `tooling-ref` if set, else `v1`.
+each workflow fetches that script with plain `git` from the repository and at
+the ref the caller pinned it to (both read from the caller's workflow file,
+found through `github.workflow_ref`; full 40-char SHAs, tags and branches all
+work), or from `tooling-repository` / at `tooling-ref` if set. No owner is
+written into the workflows, so a fork under another owner runs unedited;
+`tests/tooling-source/run-tests.sh` proves it for every workflow that fetches
+tooling.
 
 **Self-test.** `tests/lockfile-guard/run-tests.sh` runs the shared script and
 the guard's drift steps (extracted from the workflow by step id) against
@@ -617,4 +623,6 @@ manifests) only when they're absent — commit those via a PR — then applies t
 `allow_auto_merge` and ruleset settings directly through the API. Re-running is
 safe: existing files are skipped and an existing ruleset of the same name is
 left untouched. Requires `gh` (authenticated) and `jq`; pass `--dry-run` to
-preview. Run `rollout.sh --help` for all flags.
+preview. The `uses:` lines name the repository the script itself was checked
+out from (its `origin`), so a fork stamps its own name; `--source owner/repo`
+overrides. Run `rollout.sh --help` for all flags.

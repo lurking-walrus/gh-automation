@@ -5,7 +5,9 @@ name: Lockfile guard self-test
 # (scripts/lockfile-check/) and the guard's drift steps against good and
 # corrupted fixtures (duplicate keys, parse errors, conflict markers, manifest
 # drift for pnpm, npm and uv), replays the two-PR duplicate-key race through
-# the auto-merge pre-merge re-check, and checks the workflows' wiring. Runs on
+# the auto-merge pre-merge re-check, and checks the workflows' wiring; then
+# tests/tooling-source/run-tests.sh proves the reusable workflows fetch their
+# tooling from whichever repository hosts them (a fork runs unedited). Runs on
 # every PR/push that touches the guard, the auto-merge workflow, the shared
 # script or the tests.
 #
@@ -20,6 +22,10 @@ on:
       - ".github/workflows/dependabot-auto-merge.yml"
       - "scripts/lockfile-check/**"
       - "tests/lockfile-guard/**"
+      - ".github/workflows/license-check.yml"
+      - ".github/workflows/auto-merge.yml"
+      - "scripts/rollout.sh"
+      - "tests/tooling-source/**"
   push:
     branches:
       - main
@@ -29,6 +35,10 @@ on:
       - ".github/workflows/dependabot-auto-merge.yml"
       - "scripts/lockfile-check/**"
       - "tests/lockfile-guard/**"
+      - ".github/workflows/license-check.yml"
+      - ".github/workflows/auto-merge.yml"
+      - "scripts/rollout.sh"
+      - "tests/tooling-source/**"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -60,3 +70,5 @@ jobs:
         env:
           REQUIRE_ALL: "1"
         run: tests/lockfile-guard/run-tests.sh
+      - name: Run tooling-source tests (owner-agnostic tooling fetch)
+        run: tests/tooling-source/run-tests.sh
