@@ -383,7 +383,7 @@ sorts each package version into the policy's rows:
 | Row | Licenses | Result |
 | --- | --- | --- |
 | Allowed | MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, 0BSD, Zlib, Python-2.0, Unlicense, CC0-1.0, BlueOak-1.0.0 | passes |
-| Allowed by name, own terms | `@anthropic-ai/claude-agent-sdk` and its platform packages (`@anthropic-ai/claude-agent-sdk-<platform>`), only in their "SEE LICENSE IN ..." form | passes |
+| Allowed by name, own terms | `@anthropic-ai/claude-agent-sdk` and its platform packages (`@anthropic-ai/claude-agent-sdk-<platform>`), only in their custom-terms form ("SEE LICENSE IN ...", which pnpm lists as `Unknown`) | passes |
 | Review first | MPL-2.0, LGPL-2.1, LGPL-3.0, EPL-2.0, CC-BY-4.0 (content only) | passes; listed in the job summary so the PR can name them |
 | Owner sign-off | GPL-2.0, GPL-3.0, AGPL-3.0, SSPL, BUSL, Commons Clause, any non-commercial or unknown license | **fails**, naming the package, version and license |
 
