@@ -85,7 +85,11 @@ on:
         type: boolean
         default: false
       tooling-ref:
-        description: "Ref of lurking-walrus/gh-automation to fetch the license-check script from. Empty = the ref the caller pinned this workflow to, else v1."
+        description: "Ref to fetch the license-check script at. Empty = the ref the caller pinned this workflow to, else v1."
+        type: string
+        default: ""
+      tooling-repository:
+        description: "owner/repo to fetch the license-check script from. Empty = the repository the caller pins license-check.yml to (so a fork needs no edit)."
         type: string
         default: ""
 
@@ -110,30 +114,36 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # A reusable workflow cannot read its own repository's files, so fetch
-      # the script at the ref the caller pinned this workflow to (read from the
-      # caller's workflow file), or `tooling-ref`, else v1. Plain git, outside
-      # the workspace; no extra action.
-      - name: Fetch gh-automation license tooling
+      # the script from the repository that hosts this workflow. Nothing here
+      # names an owner, so a fork runs unedited: repository = `tooling-repository`,
+      # else the owner/repo the caller pins license-check.yml to, else the
+      # caller itself (found via github.workflow_ref); ref = `tooling-ref`, else
+      # the pinned ref, else v1. Plain git, outside the workspace; no extra action.
+      - name: Fetch license tooling
         id: tooling
         env:
           TOOLING_REF: ${{ inputs.tooling-ref }}
+          TOOLING_REPOSITORY: ${{ inputs.tooling-repository }}
           CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
         run: |
           set -euo pipefail
-          ref="$TOOLING_REF"
+          repo="$TOOLING_REPOSITORY"; ref="$TOOLING_REF"; pin=""
           caller="${CALLER_WORKFLOW_REF#*/*/}"; caller="${caller%%@*}"
-          if [ -z "$ref" ] && [ -f "$caller" ]; then
-            ref="$(grep -oiE '(kornsour|lurking-walrus)/gh-automation/\.github/workflows/license-check\.yml@[^[:space:]"#]+' "$caller" | head -n1 | sed 's/.*@//' || true)"
+          if [ -f "$caller" ]; then
+            pin="$(grep -oE '[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/license-check\.yml@[^[:space:]"#]+' "$caller" | head -n1 || true)"
           fi
+          [ -n "$repo" ] || repo="${pin%%/.github/workflows/*}"
+          [ -n "$repo" ] || repo="${GITHUB_REPOSITORY:?}"
+          [ -n "$ref" ] || ref="${pin##*@}"
           ref="${ref:-v1}"
           dir="${RUNNER_TEMP:?}/gh-automation-license-tooling"
           rm -rf "$dir" && git init --quiet "$dir"
-          git -C "$dir" fetch --quiet --depth 1 https://github.com/lurking-walrus/gh-automation.git "$ref"
+          git -C "$dir" fetch --quiet --depth 1 "${GITHUB_SERVER_URL:-https://github.com}/$repo.git" "$ref"
           git -C "$dir" checkout --quiet --detach FETCH_HEAD
           script="$dir/scripts/license-check/license_check.py"
-          [ -f "$script" ] || { echo "::error::gh-automation@$ref has no scripts/license-check; set tooling-ref to a ref that does"; exit 1; }
+          [ -f "$script" ] || { echo "::error::$repo@$ref has no scripts/license-check; set tooling-repository / tooling-ref to one that does"; exit 1; }
           echo "LICENSE_CHECK=$script" >> "$GITHUB_ENV"
-          echo "License tooling: lurking-walrus/gh-automation@$ref ($(git -C "$dir" rev-parse HEAD))"
+          echo "License tooling: $repo@$ref ($(git -C "$dir" rev-parse HEAD))"
 
       - name: Detect lockfiles
         id: detect
