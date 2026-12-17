@@ -66,9 +66,6 @@ on:
         type: string
         default: ""
     secrets:
-      AUTOMERGE_TOKEN:
-        description: "Deprecated and ignored: the personal-access-token fallback was removed in favour of the automation App token. Still declared so a caller that passes it keeps validating; drop it from callers."
-        required: false
       AUTOMATION_APP_PRIVATE_KEY:
         description: "Private key of the org automation GitHub App. Used with the AUTOMATION_APP_CLIENT_ID variable."
         required: false

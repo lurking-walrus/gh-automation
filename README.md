@@ -196,9 +196,9 @@ per-repo secret. Another org installs its own App with those permissions and
 sets the same two names (or passes `app-client-id`).
 
 The `AUTOMERGE_TOKEN` personal access token these workflows used to fall back
-to is no longer read: the App token is the only credential. The secret input is
-still declared, so a caller that passes it keeps validating; remove it from
-callers.
+to has been removed: the App token is the only credential. The secret input is
+no longer declared, so a caller that still passes `AUTOMERGE_TOKEN:` fails
+validation; delete that line from the caller.
 
 Do **not** pass `secrets: inherit`; pass `AUTOMATION_APP_PRIVATE_KEY` by name. Inheriting
 would hand the called workflow every secret in the calling repo for no benefit
