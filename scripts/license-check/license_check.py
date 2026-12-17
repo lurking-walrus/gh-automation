@@ -11,10 +11,11 @@ older shape ({name, version, ...}) and its plain-text "No licenses in packages
 found" (a project with no dependencies) are read too.
 
 The rows are the "Dependency licenses" table of the org licensing policy
-(standards terms pack terms-v0.1.0, docs/legal/licensing-policy.md):
+(standards terms pack terms-v0.1.2, docs/legal/licensing-policy.md):
 
   Allowed           MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, 0BSD,
-                    Zlib, Python-2.0, Unlicense, CC0-1.0            -> passes
+                    Zlib, Python-2.0, Unlicense, CC0-1.0,
+                    BlueOak-1.0.0                                   -> passes
   Review first      MPL-2.0, LGPL-2.1, LGPL-3.0, EPL-2.0,
                     CC-BY-4.0 (content only)                        -> passes,
                     listed in the job summary
@@ -27,6 +28,12 @@ are read as SPDX defines them: `A OR B` takes the better row (the licensee may
 choose), `A AND B` the worse, and `A WITH <exception>` keeps A's row for a
 known exception (exceptions only add permissions). `-only`, `-or-later` and a
 trailing `+` name the same license family as the policy's bare name.
+
+A few packages are allowed by name under their own (non-SPDX) terms, for
+every repository (APPROVED_TERMS): the Claude Agent SDK. Only its custom-terms
+form ("SEE LICENSE IN ...") passes that way, so a change to an SPDX license is
+judged by the table like any other package. Owner decision, 2026-12-16
+(lurking-walrus/infra#24).
 
 An owner-approved exception (--exceptions, a JSON file the repository keeps)
 lets a named package with that exact license pass. Only the owner adds one.
@@ -54,7 +61,7 @@ import sys
 from collections import Counter
 from typing import NamedTuple
 
-POLICY_REF = "licensing policy (terms-v0.1.0), Dependency licenses"
+POLICY_REF = "licensing policy (terms-v0.1.2), Dependency licenses"
 
 ALLOWED, REVIEW, SIGNOFF = 0, 1, 2
 
@@ -70,6 +77,7 @@ ALLOWED_IDS = {
     "python-2.0",
     "unlicense",
     "cc0-1.0",
+    "blueoak-1.0.0",  # owner decision 2026-12-16, lurking-walrus/infra#24
 }
 REVIEW_IDS = {
     "mpl-2.0": "Fine as an unmodified library. Name it in the PR description.",
@@ -115,6 +123,17 @@ ALIASES = {
     "the mit license": "MIT",
     "isc license": "ISC",
 }
+
+# Packages the policy allows by name under their own terms, in every
+# repository. (package-name pattern, reason). Matches only the package's
+# custom-terms form ("SEE LICENSE IN ..."); anything else is classified
+# normally. Owner decision, 2026-12-16 (lurking-walrus/infra#24).
+APPROVED_TERMS = [
+    (
+        re.compile(r"@anthropic-ai/claude-agent-sdk(-[a-z0-9]+(-[a-z0-9]+)*)?"),
+        "Claude Agent SDK: allowed under its own terms (owner, 2026-12-16)",
+    ),
+]
 
 UNLISTED = "not on the policy's allowed or review-first lists, so treated as unknown"
 
@@ -263,6 +282,16 @@ def classify(raw: object) -> Verdict:
         return Verdict(SIGNOFF, text, "could not read the license expression")
 
 
+def approved_terms(dep: "Dep") -> str | None:
+    """The reason a package is allowed by name under its own terms, or None."""
+    if not re.match(r"see\s+licen[cs]e", dep.license.strip(), re.I):
+        return None
+    for pattern, reason in APPROVED_TERMS:
+        if pattern.fullmatch(dep.name):
+            return reason
+    return None
+
+
 # --- input -------------------------------------------------------------------
 
 
@@ -401,6 +430,11 @@ def run(args: argparse.Namespace) -> int:
         verdict = classify(dep.license)
         if verdict.row == ALLOWED:
             allowed.append((dep, verdict))
+            continue
+        terms = approved_terms(dep)
+        if terms is not None:
+            allowed.append((dep, Verdict(ALLOWED, dep.license, terms)))
+            print(one_line(f"allowed  {label(dep)}  {dep.license}  ({terms})"))
             continue
         hit = next((i for i, e in enumerate(exceptions) if matches(e, dep)), None)
         if hit is not None:
