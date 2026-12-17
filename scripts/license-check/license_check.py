@@ -31,8 +31,9 @@ trailing `+` name the same license family as the policy's bare name.
 
 A few packages are allowed by name under their own (non-SPDX) terms, for
 every repository (APPROVED_TERMS): the Claude Agent SDK. Only its custom-terms
-form ("SEE LICENSE IN ...") passes that way, so a change to an SPDX license is
-judged by the table like any other package. Owner decision, 2026-12-16
+form passes that way ("SEE LICENSE IN ...", which pnpm reports as "Unknown",
+or no license field), so a change to an SPDX license is judged by the table
+like any other package. Owner decision, 2026-12-16
 (lurking-walrus/infra#24).
 
 An owner-approved exception (--exceptions, a JSON file the repository keeps)
@@ -126,7 +127,8 @@ ALIASES = {
 
 # Packages the policy allows by name under their own terms, in every
 # repository. (package-name pattern, reason). Matches only the package's
-# custom-terms form ("SEE LICENSE IN ..."); anything else is classified
+# custom-terms form ("SEE LICENSE IN ...", pnpm's "Unknown", or empty);
+# any SPDX license on it is classified
 # normally. Owner decision, 2026-12-16 (lurking-walrus/infra#24).
 APPROVED_TERMS = [
     (
@@ -284,7 +286,9 @@ def classify(raw: object) -> Verdict:
 
 def approved_terms(dep: "Dep") -> str | None:
     """The reason a package is allowed by name under its own terms, or None."""
-    if not re.match(r"see\s+licen[cs]e", dep.license.strip(), re.I):
+    text = dep.license.strip()
+    # pnpm reports a package.json "SEE LICENSE IN ..." license as "Unknown".
+    if text and text.lower() != "unknown" and not re.match(r"see\s+licen[cs]e", text, re.I):
         return None
     for pattern, reason in APPROVED_TERMS:
         if pattern.fullmatch(dep.name):
