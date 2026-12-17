@@ -109,9 +109,10 @@ j="$work/licenses.json"
 
 echo "== policy rows =="
 pnpm_json "$j" "MIT|a@1.0.0" "Apache-2.0|b@2.0.0" "BSD-2-Clause|c@1.0.0" "BSD-3-Clause|d@1.0.0" \
-  "ISC|e@1.0.0" "0BSD|f@1.0.0" "Zlib|g@1.0.0" "Python-2.0|h@1.0.0" "Unlicense|i@1.0.0" "CC0-1.0|k@1.0.0"
+  "ISC|e@1.0.0" "0BSD|f@1.0.0" "Zlib|g@1.0.0" "Python-2.0|h@1.0.0" "Unlicense|i@1.0.0" "CC0-1.0|k@1.0.0" \
+  "BlueOak-1.0.0|minimatch@11.0.10"
 lc 0 "every allowed license passes" --pnpm-json "$j"
-has "summary counts ten allowed" "$work/summary.md" "| Allowed | 10 | pass |"
+has "summary counts eleven allowed" "$work/summary.md" "| Allowed | 11 | pass |"
 
 pnpm_json "$j" "MIT|a@1.0.0" "MPL-2.0|lightningcss@1.33.0" "LGPL-2.1|l21@1.0.0" "LGPL-3.0-or-later|sharp-libvips@1.3.4" \
   "EPL-2.0|epl@1.0.0" "CC-BY-4.0|caniuse-lite@1.0.30001826"
@@ -122,7 +123,7 @@ has "CC-BY-4.0 carries the content-only note" "$work/summary.md" "Content only"
 has "summary counts five review-first" "$work/summary.md" "| Review first | 5 |"
 
 for lic in GPL-2.0 GPL-2.0-only GPL-2.0+ GPL-3.0-or-later AGPL-3.0 AGPL-3.0-only SSPL-1.0 BUSL-1.1 \
-           Unknown UNLICENSED BlueOak-1.0.0 BSL-1.0 CC-BY-NC-4.0 LGPL-2.0 "SEE LICENSE IN LICENSE.md"; do
+           Unknown UNLICENSED BSL-1.0 CC-BY-NC-4.0 LGPL-2.0 "SEE LICENSE IN LICENSE.md"; do
   pnpm_json "$j" "MIT|a@1.0.0" "$lic|x@9.9.9"
   lc 1 "owner sign-off: '$lic' fails" --pnpm-json "$j"
 done
@@ -133,9 +134,22 @@ has "the failure is an error annotation" "$work/out.log" "::error title=Dependen
 has "the summary lists the failure" "$work/summary.md" "| copyleft | 4.5.6 | GPL-3.0-only |"
 has "the summary says it fails" "$work/summary.md" "| Owner sign-off required | 1 | **fails** |"
 has "the summary says how to clear it" "$work/summary.md" "Only the owner adds an exception."
-pnpm_json "$j" "BlueOak-1.0.0|minimatch@11.0.10"
+pnpm_json "$j" "BSL-1.0|boost-ish@1.0.0"
 lc 1 "a license the policy does not name fails" --pnpm-json "$j"
 has "...and says it is treated as unknown" "$work/out.log" "treated as unknown"
+
+echo "== allowed by name under its own terms =="
+sdk="SEE LICENSE IN README.md"
+pnpm_json "$j" "$sdk|@anthropic-ai/claude-agent-sdk@0.3.283" "$sdk|@anthropic-ai/claude-agent-sdk-linux-x64@0.3.283" "MIT|a@1.0.0"
+lc 0 "the Claude Agent SDK and its platform package pass under their own terms" --pnpm-json "$j"
+has "...counted as allowed" "$work/summary.md" "| Allowed | 3 | pass |"
+has "...and logged with the reason" "$work/out.log" "allowed  @anthropic-ai/claude-agent-sdk@0.3.283"
+pnpm_json "$j" "GPL-3.0-only|@anthropic-ai/claude-agent-sdk@9.9.9"
+lc 1 "the SDK under a different license is judged by the table" --pnpm-json "$j"
+pnpm_json "$j" "|@anthropic-ai/claude-agent-sdk@9.9.9"
+lc 1 "the SDK with no license at all still fails" --pnpm-json "$j"
+pnpm_json "$j" "$sdk|@anthropic-ai/claude-agent-sdk-evil/x@1.0.0" "$sdk|@anthropic-ai/sdk-other@1.0.0" "$sdk|claude-agent-sdk@1.0.0"
+lc 1 "other packages with custom terms still fail" --pnpm-json "$j"
 
 echo "== report-only =="
 pnpm_json "$j" "GPL-3.0-only|copyleft@4.5.6" "MPL-2.0|lightningcss@1.33.0" "MIT|a@1.0.0"

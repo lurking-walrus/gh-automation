@@ -368,7 +368,7 @@ the self-hosted fleet). Neither control reruns any PR's full CI.
 
 ### `license-check.yml`
 Checks every production dependency's license against the "Dependency
-licenses" table of the org licensing policy (terms pack `terms-v0.1.0`,
+licenses" table of the org licensing policy (terms pack `terms-v0.1.2`,
 `docs/legal/licensing-policy.md`). It reads the lockfile through the package
 manager's own listing: no third-party action, no token beyond the default
 read, and nothing that needs GitHub's paid dependency review on private
@@ -382,13 +382,15 @@ sorts each package version into the policy's rows:
 
 | Row | Licenses | Result |
 | --- | --- | --- |
-| Allowed | MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, 0BSD, Zlib, Python-2.0, Unlicense, CC0-1.0 | passes |
+| Allowed | MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, 0BSD, Zlib, Python-2.0, Unlicense, CC0-1.0, BlueOak-1.0.0 | passes |
+| Allowed by name, own terms | `@anthropic-ai/claude-agent-sdk` and its platform packages (`@anthropic-ai/claude-agent-sdk-<platform>`), only in their "SEE LICENSE IN ..." form | passes |
 | Review first | MPL-2.0, LGPL-2.1, LGPL-3.0, EPL-2.0, CC-BY-4.0 (content only) | passes; listed in the job summary so the PR can name them |
 | Owner sign-off | GPL-2.0, GPL-3.0, AGPL-3.0, SSPL, BUSL, Commons Clause, any non-commercial or unknown license | **fails**, naming the package, version and license |
 
 Only the allowed row is "use freely", so a license the table does not name
-(for example BlueOak-1.0.0) is treated as unknown and fails until the owner
-signs it off. SPDX expressions are read as SPDX defines them: `A OR B` takes
+(for example BSL-1.0) is treated as unknown and fails until the owner signs it
+off. BlueOak-1.0.0 and the Claude Agent SDK's own terms were added by the
+owner on 2026-12-16 (lurking-walrus/infra#24). SPDX expressions are read as SPDX defines them: `A OR B` takes
 the better row, `A AND B` the worse, `A WITH <exception>` keeps A's row for a
 known exception, and `-only`, `-or-later` and `+` name the same family as the
 policy's bare name. Changing the table is the owner's step: edit the policy,
