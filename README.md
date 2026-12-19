@@ -521,9 +521,16 @@ What it enforces:
   `job_workflow_ref` to `lurking-walrus/gh-automation/.github/workflows/aws.yml@refs/tags/v1`,
   so only this workflow, with its guard, can assume it. A change to the guard
   is a change to every role's real policy: review it that way.
-- **Public logs stay public.** On a public repository, anything the command
-  prints is readable by anyone. Run commands that print deploy results, not
-  data.
+- **Secret answers are withheld.** The `run` step passes the command's output
+  through line by line until a line carries a Lambda environment
+  (`"Variables"`), a Secrets Manager value (`"SecretString"`,
+  `"SecretBinary"`), an SSM `"SecureString"` or a PEM private key. That line
+  and the rest are withheld and the run fails, so a deploy that printed a
+  secret never passes quietly. Narrow AWS calls with `--query` and
+  `--output text` so this never fires. stderr is merged into stdout.
+- **Public logs stay public.** On a public repository, anything else the
+  command prints is readable by anyone. Run commands that print deploy
+  results, not data.
 
 `run` is executed as written with the role's credentials, so never build it
 from event data such as titles, branch names or comment bodies.
@@ -531,7 +538,10 @@ from event data such as titles, branch names or comment bodies.
 **Self-test.** `tests/aws-guard/run-tests.sh` runs the guard step's own script
 with every allowed and refused ref, event and environment name, and checks that
 the job that asks AWS for credentials needs the guard and that the guard job
-holds no token permissions. `aws-guard-selftest.yml` runs it on every change to
+holds no token permissions. It also runs the `run` step's own script against
+clean output, failing commands and each kind of secret answer, and checks that
+the status is kept and no secret reaches the output.
+`aws-guard-selftest.yml` runs it on every change to
 `aws.yml`.
 
 A deploy that needs more than Node asks for it by input:
