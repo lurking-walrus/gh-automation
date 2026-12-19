@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Self-test for the trigger guard in .github/workflows/aws.yml.
+# Self-test for the trigger guard and the output guard in
+# .github/workflows/aws.yml.
 #
 # Runs the guard step's own script (extracted from the workflow by name, so
 # the test reads the shipped step and not a copy) with the values GitHub would
@@ -71,6 +72,55 @@ done
 for env in "" "prod duction" 'prod;id' '$(id)' "prod/../x"; do
   expect fail refs/heads/main push "$env"
 done
+
+# Output guard: the Run step's own script, extracted the same way.
+"$py" - "$workflow" "$work/run.sh" <<'PY'
+import sys
+import yaml
+
+path, out = sys.argv[1:3]
+wf = yaml.safe_load(open(path))
+for step in wf["jobs"]["run"]["steps"]:
+    if step.get("name") == "Run":
+        open(out, "w").write(step["run"])
+        break
+else:
+    sys.exit(f"no Run step in {path}")
+PY
+
+# run_expect <status|fail> <text the output must keep, or -> <command>
+# Runs the step as GitHub would and checks its status, that a kept line
+# survived, and that no "canary-value" reached the output.
+run_expect() {
+  local want="$1" keep="$2" cmd="$3" got=0
+  AWS_RUN="$cmd" bash "$work/run.sh" >"$work/out" 2>&1 || got=$?
+  if [ "$want" = fail ] && [ "$got" -ne 0 ]; then got=fail; fi
+  if [ "$got" != "$want" ]; then
+    bad "run step: expected status $want, got $got for: $cmd"
+    sed 's/^/     /' "$work/out"
+    return
+  fi
+  if grep -q canary-value "$work/out"; then
+    bad "run step printed a secret for: $cmd"
+    return
+  fi
+  if [ "$keep" != - ] && ! grep -qF -- "$keep" "$work/out"; then
+    bad "run step lost output '$keep' for: $cmd"
+    sed 's/^/     /' "$work/out"
+    return
+  fi
+  ok "run step: status $want for: $cmd"
+}
+
+run_expect 0 arn:ok 'echo arn:ok'
+run_expect 3 before 'echo before; exit 3'
+run_expect 1 - 'false; echo never'
+run_expect 1 to-stderr 'echo to-stderr >&2; exit 1'
+run_expect 0 'variables = (sensitive value)' 'echo "  + variables = (sensitive value)"'
+run_expect fail '"Name": "f"' 'printf "{\n  \"Name\": \"f\",\n  \"Variables\": {\n    \"KEY\": \"canary-value\"\n  }\n}\n"'
+run_expect fail - 'printf "{\n  \"SecretString\": \"canary-value\"\n}\n"'
+run_expect fail - 'printf "{\n  \"Parameter\": {\n    \"Type\": \"SecureString\",\n    \"Value\": \"canary-value\"\n  }\n}\n"'
+run_expect fail - 'printf -- "-----BEGIN OPENSSH PRIVATE KEY-----\ncanary-value\n"'
 
 # Wiring: the guard decides before any credential can exist.
 if "$py" - "$workflow" >"$work/wiring" 2>&1 <<'PY'

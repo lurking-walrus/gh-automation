@@ -40,8 +40,10 @@ name: AWS (reusable)
 #     environment, cannot assume it. The guard here is what that trust relies
 #     on: changing it changes every role's real policy.
 #   - The account id is masked in logs (mask-aws-account-id) and so is the role
-#     ARN. Anything else the command prints is still public on a public
-#     repository: run commands that print deploy results, not data.
+#     ARN. The Run step withholds and fails on output that carries a Lambda
+#     environment, a Secrets Manager or SSM secret, or a private key. Anything
+#     else the command prints is still public on a public repository: run
+#     commands that print deploy results, not data.
 #   - Public callers always run on GitHub-hosted runners; private callers on
 #     the self-hosted fleet unless USE_SELF_HOSTED_RUNNER is exactly 'false'.
 #
@@ -329,8 +331,40 @@ jobs:
               fh.writelines(lines)
           PY
 
+      # The command's output passes through line by line until a line carries
+      # a secret-bearing AWS answer: a Lambda function's environment
+      # ("Variables"), a Secrets Manager value ("SecretString",
+      # "SecretBinary"), an SSM SecureString parameter ("SecureString", which
+      # AWS prints before the value) or a PEM private key. That line and
+      # everything after it are withheld and the step fails, even if the
+      # command succeeded, so a deploy that printed a secret does not pass
+      # quietly (lurking-walrus/infra#31). Otherwise the step keeps the
+      # command's own exit status. stderr is merged into stdout so both are
+      # checked.
       - name: Run
         working-directory: ${{ inputs.working-directory }}
         env:
           AWS_RUN: ${{ inputs.run }}
-        run: bash -euo pipefail -c "$AWS_RUN"
+        run: |
+          set -uo pipefail
+          tripped="$(mktemp)"
+          trap 'rm -f "$tripped"' EXIT
+          bash -euo pipefail -c "$AWS_RUN" 2>&1 | while IFS= read -r line || [ -n "$line" ]; do
+            if [ -s "$tripped" ]; then
+              continue
+            fi
+            case "$line" in
+              *'"Variables"'* | *'"SecretString"'* | *'"SecretBinary"'* | *'"SecureString"'* | *'-----BEGIN '*'PRIVATE KEY-----'*)
+                echo tripped >"$tripped"
+                echo "::error title=Secret in the output::The command printed a Lambda environment, a secret value or a private key. That output and everything after it were withheld from this log. Narrow the call that printed it with --query and --output text, or send its output to /dev/null."
+                ;;
+              *)
+                printf '%s\n' "$line"
+                ;;
+            esac
+          done
+          status="${PIPESTATUS[0]}"
+          if [ -s "$tripped" ]; then
+            exit 1
+          fi
+          exit "$status"
