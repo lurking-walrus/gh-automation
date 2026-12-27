@@ -29,7 +29,7 @@ set -euo pipefail
 files=()
 while IFS= read -r f; do files+=("$f"); done < <(git ls-files -- '*.sh' '*.bash' 'scripts/**' '.github/workflows/*.yml' '.github/workflows/*.yaml' |
 	grep -Ev '\.(m?js|cjs|ts|mts|tsx|py|json|md|txt)$' |
-	grep -v -e '\.test\.' -e '/__tests__/' -e '^scripts/check-deploy-logs\.sh$' || true)
+	grep -v -e '\.test\.' -e '/__tests__/' -e '^scripts/check-deploy-logs\.sh$' -e '^scripts/deploy-guards/check-deploy-logs\.sh$' || true)
 if [ "${#files[@]}" -eq 0 ]; then
 	echo "No scripts or workflows to check."
 	exit 0

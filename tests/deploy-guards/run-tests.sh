@@ -48,8 +48,8 @@ in_app() { (cd "$work/app" && "$@"); }
 logs() { new_repo; printf '%s\n' "$1" >"$work/app/scripts/deploy.sh"; git -C "$work/app" add -A; expect "$2" "check-deploy-logs $2: $1" in_app bash "$scripts/check-deploy-logs.sh"; }
 
 logs 'aws lambda update-function-code --function-name f --query FunctionArn --output text' pass
-logs 'aws lambda update-function-code --function-name f' fail
-logs 'aws secretsmanager get-secret-value --secret-id x' fail
+logs 'aws lambda update-function-code --function-name f' fail # deploy-log-ok: fixture
+logs 'aws secretsmanager get-secret-value --secret-id x' fail # deploy-log-ok: fixture
 logs 'set -x' fail
 logs 'printenv' fail
 logs 'set -x # deploy-log-ok: fixture' pass
