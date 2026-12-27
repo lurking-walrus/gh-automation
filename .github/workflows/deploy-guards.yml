@@ -1,0 +1,110 @@
+name: Deploy guards (reusable)
+
+# Reusable workflow: stops a pull request that would let an unattended deploy
+# print a secret into the Actions log, and optionally one whose new migration
+# destroys data. Call it with:
+#
+#   on:
+#     pull_request:
+#       types: [opened, synchronize, reopened, labeled, unlabeled]
+#   jobs:
+#     deploy-guards:
+#       uses: lurking-walrus/gh-automation/.github/workflows/deploy-guards.yml@<sha>
+#
+# Required-check contexts: "deploy-guards / Deploy logs print no secrets", and
+# "deploy-guards / Destructive migration check" when migrations-path is set.
+#
+# Deploy workflows run their commands through the same guard with the
+# actions/guard-deploy-log action, pinned to the same commit.
+#
+# The scripts are in scripts/deploy-guards/. A reusable workflow cannot see its
+# own repository's files, so each job fetches this repository at
+# job.workflow_sha, the commit of this file. It is public, so the fetch uses no
+# token.
+
+on:
+  workflow_call:
+    inputs:
+      extra-deploy-pattern:
+        description: "Extended regular expression for this repository's own deploy commands, added to the built-in SST and db:deploy pattern"
+        type: string
+        default: ""
+      migrations-path:
+        description: "git pathspec of migration files (e.g. drizzle/*.sql). Set it to run the destructive-migration check; empty skips it"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  deploy-log-secrets:
+    name: Deploy logs print no secrets
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux"]' || '["ubuntu-latest"]') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Fetch the shared scripts
+        env:
+          TOOLING_REPOSITORY: ${{ job.workflow_repository }}
+          TOOLING_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TOOLING_REPOSITORY" ] || ! [[ "$TOOLING_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::This runner does not report job.workflow_repository and job.workflow_sha; update the runner."
+            exit 1
+          fi
+          dir="${RUNNER_TEMP:?}/gh-automation-deploy-guards"
+          rm -rf "$dir" && git init --quiet "$dir"
+          git -C "$dir" fetch --quiet --depth 1 "${GITHUB_SERVER_URL:-https://github.com}/$TOOLING_REPOSITORY.git" "$TOOLING_SHA"
+          git -C "$dir" checkout --quiet --detach FETCH_HEAD
+          echo "SCRIPTS=$dir/scripts/deploy-guards" >> "$GITHUB_ENV"
+
+      - name: Check scripts and workflows for calls that print secrets
+        run: bash "$SCRIPTS/check-deploy-logs.sh"
+
+      - name: Run every deploy step through the log guard
+        env:
+          EXTRA_DEPLOY_PATTERN: ${{ inputs.extra-deploy-pattern }}
+        run: bash "$SCRIPTS/check-guarded-steps.sh"
+
+  destructive-migration:
+    name: Destructive migration check
+    if: ${{ inputs.migrations-path != '' && github.event_name == 'pull_request' }}
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux"]' || '["ubuntu-latest"]') }}
+    timeout-minutes: 10
+    steps:
+      # Credentials stay: the script fetches the base branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Fetch the shared scripts
+        env:
+          TOOLING_REPOSITORY: ${{ job.workflow_repository }}
+          TOOLING_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TOOLING_REPOSITORY" ] || ! [[ "$TOOLING_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::This runner does not report job.workflow_repository and job.workflow_sha; update the runner."
+            exit 1
+          fi
+          dir="${RUNNER_TEMP:?}/gh-automation-deploy-guards"
+          rm -rf "$dir" && git init --quiet "$dir"
+          git -C "$dir" fetch --quiet --depth 1 "${GITHUB_SERVER_URL:-https://github.com}/$TOOLING_REPOSITORY.git" "$TOOLING_SHA"
+          git -C "$dir" checkout --quiet --detach FETCH_HEAD
+          echo "SCRIPTS=$dir/scripts/deploy-guards" >> "$GITHUB_ENV"
+
+      - name: Reject destructive SQL in new migrations without the label
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          ALLOWED: ${{ contains(github.event.pull_request.labels.*.name, 'destructive-migration') }}
+          MIGRATIONS: ${{ inputs.migrations-path }}
+        run: bash "$SCRIPTS/check-migrations.sh"

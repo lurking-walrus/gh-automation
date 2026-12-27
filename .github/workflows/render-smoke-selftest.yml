@@ -1,0 +1,46 @@
+name: Render smoke self-test
+
+# Proves .github/workflows/render-smoke.yml before apps pin it: tests/render-smoke/run-tests.sh runs
+# its checks against input they must pass and input they must refuse, and the
+# `call` job runs the reusable workflow itself from this commit.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/render-smoke.yml"
+      - ".github/workflows/render-smoke-selftest.yml"
+      - "tests/lib/**"
+      - "tests/render-smoke/**"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/render-smoke.yml"
+      - ".github/workflows/render-smoke-selftest.yml"
+      - "tests/lib/**"
+      - "tests/render-smoke/**"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    name: selftest
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux"]' || '["ubuntu-latest"]') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "24"
+      - name: Run the render smoke tests
+        run: tests/render-smoke/run-tests.sh
+
+  call:
+    uses: ./.github/workflows/render-smoke.yml
+    with:
+      working-directory: tests/render-smoke/fixture
+      build-command: node build.mjs

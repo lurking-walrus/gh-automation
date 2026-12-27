@@ -205,6 +205,109 @@ would hand the called workflow every secret in the calling repo for no benefit
 — and the Semgrep step in `ci.yml` flags it as an ERROR-severity finding, which
 blocks the caller's build.
 
+### `deploy-guards.yml`
+Stops a pull request that would let an unattended deploy print a secret into
+the Actions log, and optionally one whose new migration destroys data.
+
+```yaml
+# .github/workflows/deploy-guards.yml in a consuming repo
+name: Deploy guards
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  deploy-guards:
+    uses: lurking-walrus/gh-automation/.github/workflows/deploy-guards.yml@<sha>
+```
+
+| Input | What it does |
+| --- | --- |
+| `extra-deploy-pattern` | Extended regular expression for the repository's own deploy commands. It adds to the built-in SST and `db:deploy` pattern and cannot replace it. |
+| `migrations-path` | git pathspec of migration files. Set it to fail new destructive SQL unless the PR has the `destructive-migration` label. |
+
+Required-check contexts: **`deploy-guards / Deploy logs print no secrets`**,
+plus **`deploy-guards / Destructive migration check`** with `migrations-path`.
+
+Deploy jobs run their commands through the same guard, from the same commit:
+
+```yaml
+      - uses: lurking-walrus/gh-automation/actions/guard-deploy-log@<sha>
+      - run: '"$GUARD_DEPLOY_LOG" pnpm sst deploy --stage production'
+```
+
+The scripts live in `scripts/deploy-guards/` and are never copied into a
+caller. The workflow fetches them at `job.workflow_sha`, its own commit, with
+no token: this repository is public, so private callers need no extra
+permission or secret.
+
+**Self-test.** `tests/deploy-guards/run-tests.sh` runs each guard against input
+it must pass and input it must refuse; `deploy-guards-selftest.yml` also proves
+the action fails a command that prints a fake secret.
+
+### `secret-scan.yml`
+gitleaks over the history of `HEAD`, pinned and checksum-verified, on x64 and
+ARM64 runners. Private repositories also get the redacted report as an artifact.
+
+```yaml
+jobs:
+  secret-scan:
+    uses: lurking-walrus/gh-automation/.github/workflows/secret-scan.yml@<sha>
+```
+
+Run it on `pull_request` and on pushes to the default branch. Required-check
+context: **`secret-scan / Gitleaks (full history)`**. Inputs: `config-path`,
+`full-history`, `harden-runner` (audit mode, off by default),
+`timeout-minutes`, and `gitleaks-version` with its two checksums.
+
+### `render-smoke.yml`
+Builds the app for production and runs its own `pnpm smoke` script. The list of
+routes to check stays in the app.
+
+```yaml
+jobs:
+  render-smoke:
+    uses: lurking-walrus/gh-automation/.github/workflows/render-smoke.yml@<sha>
+```
+
+Required-check context: **`render-smoke / Render smoke (prod build)`**. Inputs:
+`env` (placeholder `NAME=value` lines, never secrets), `build-command`,
+`smoke-command`, `working-directory`, `timeout-minutes`.
+
+### `neon-preview.yml`
+A Neon database branch per pull request, migrated, with a schema-diff comment,
+deleted when the PR closes. Does nothing until the caller sets the
+`NEON_PROJECT_ID` variable.
+
+```yaml
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, closed]
+jobs:
+  neon-preview:
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: lurking-walrus/gh-automation/.github/workflows/neon-preview.yml@<sha>
+    secrets:
+      NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+```
+
+| Input | Default | What it does |
+| --- | --- | --- |
+| `orm` | `drizzle` | `drizzle` or `prisma`. |
+| `db-url-output` | `db_url_pooled` | `create-branch-action` output used as `DATABASE_URL`. An empty one fails the job. |
+| `self-hosted-labels` | `["self-hosted","Linux"]` | Labels for private callers on the fleet; `["ubuntu-latest"]` keeps the key off it. |
+| `require-self-hosted-guard` | `false` | Create the branch only when `USE_SELF_HOSTED_RUNNER` is `false`. |
+| `prisma-working-directory`, `verify-migration-status` | `.`, `false` | Prisma only. |
+| `node-version`, `pnpm-version` | empty | Empty reads `.nvmrc` and `packageManager`. |
+| `expires-after-days` | `14` | Neon removes the branch by itself after this. |
+| `schema-diff-allow-unsecure-node` | `false` | Workaround for the diff action's Node version. |
+
 ### `lockfile-guard.yml`
 Proves a repo's lockfile is well-formed and in sync with its manifest.
 Ecosystem-detecting: one workflow serves pnpm, npm and uv repos, and a repo

@@ -1,0 +1,8 @@
+# actionlint 1.7.12 predates the job.workflow_repository and job.workflow_sha
+# context properties, which deploy-guards.yml uses to fetch its own scripts.
+# Its self-test calls the workflow, so a wrong name still fails in CI. Remove
+# this once actionlint knows them.
+paths:
+  .github/workflows/deploy-guards.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined'

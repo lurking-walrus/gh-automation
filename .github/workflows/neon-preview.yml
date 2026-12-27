@@ -1,0 +1,186 @@
+name: Neon preview (reusable)
+
+# Reusable workflow: gives each pull request its own Neon database branch, runs
+# the app's migrations against it, comments the schema diff, and deletes the
+# branch when the PR closes. Does nothing until the caller sets the
+# NEON_PROJECT_ID variable. Call it with:
+#
+#   on:
+#     pull_request:
+#       types: [opened, reopened, synchronize, closed]
+#   jobs:
+#     neon-preview:
+#       permissions:
+#         contents: read
+#         pull-requests: write
+#       uses: lurking-walrus/gh-automation/.github/workflows/neon-preview.yml@<sha>
+#       secrets:
+#         NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+#
+# Check contexts: "neon-preview / Create branch + migrate" and
+# "neon-preview / Delete preview branch".
+
+on:
+  workflow_call:
+    inputs:
+      orm:
+        description: "drizzle (drizzle-kit migrate) or prisma (prisma migrate deploy)"
+        type: string
+        default: drizzle
+      prisma-working-directory:
+        description: "Where the Prisma schema lives"
+        type: string
+        default: "."
+      db-url-output:
+        description: "Output of neondatabase/create-branch-action to use as DATABASE_URL: db_url_pooled or db_url"
+        type: string
+        default: db_url_pooled
+      verify-migration-status:
+        description: "Prisma only: run `prisma migrate status` after deploying"
+        type: boolean
+        default: false
+      require-self-hosted-guard:
+        description: "Create the branch only when USE_SELF_HOSTED_RUNNER is 'false', for apps that check migrations another way on self-hosted runners"
+        type: boolean
+        default: false
+      self-hosted-labels:
+        description: "Runner labels (JSON) a private caller uses when the fleet is on. [\"ubuntu-latest\"] keeps the Neon key off self-hosted runners"
+        type: string
+        default: '["self-hosted","Linux"]'
+      node-version:
+        description: "Node.js version. Empty = the caller's .nvmrc"
+        type: string
+        default: ""
+      pnpm-version:
+        description: "pnpm version. Empty = package.json's packageManager"
+        type: string
+        default: ""
+      expires-after-days:
+        description: "Days until Neon removes the branch by itself"
+        type: number
+        default: 14
+      schema-diff-allow-unsecure-node:
+        description: "Set ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION on the schema diff step"
+        type: boolean
+        default: false
+    secrets:
+      NEON_API_KEY:
+        description: "Neon API key: it can create and delete database branches"
+        required: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  branch:
+    name: Create branch + migrate
+    if: >-
+      vars.NEON_PROJECT_ID != '' &&
+      github.event.action != 'closed' &&
+      github.actor != 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.fork != true &&
+      (!inputs.require-self-hosted-guard || vars.USE_SELF_HOSTED_RUNNER == 'false')
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && inputs.self-hosted-labels || '["ubuntu-latest"]') }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write # schema-diff-action comments on the PR
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: ${{ inputs.pnpm-version }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: ${{ inputs.node-version }}
+          node-version-file: ${{ inputs.node-version == '' && '.nvmrc' || '' }}
+          cache: ${{ (vars.USE_SELF_HOSTED_RUNNER == 'false' || !github.event.repository.private) && 'pnpm' || '' }}
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Set the branch expiry
+        env:
+          DAYS: ${{ inputs.expires-after-days }}
+        run: echo "EXPIRES_AT=$(date -u --date "+${DAYS} days" +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_ENV"
+
+      - name: Create Neon branch
+        id: neon
+        uses: neondatabase/create-branch-action@72ed4f69a12b6be9c16aebfad893f6a21e9aba8b # v6.4.0
+        with:
+          project_id: ${{ vars.NEON_PROJECT_ID }}
+          branch_name: preview/pr-${{ github.event.number }}
+          api_key: ${{ secrets.NEON_API_KEY }}
+          expires_at: ${{ env.EXPIRES_AT }}
+
+      - name: Apply migrations to the preview branch
+        env:
+          DATABASE_URL: ${{ steps.neon.outputs[inputs.db-url-output] }}
+          ORM: ${{ inputs.orm }}
+          PRISMA_DIR: ${{ inputs.prisma-working-directory }}
+          VERIFY: ${{ inputs.verify-migration-status }}
+        run: |
+          set -euo pipefail
+          # A misspelled output name is an empty string, and a migration tool
+          # may then fall back to some other database.
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error::db-url-output names no output of create-branch-action."
+            exit 1
+          fi
+          case "$ORM" in
+            drizzle) pnpm exec drizzle-kit migrate ;;
+            prisma)
+              cd "$PRISMA_DIR"
+              pnpm exec prisma migrate deploy
+              if [ "$VERIFY" = true ]; then pnpm exec prisma migrate status; fi
+              ;;
+            *) echo "::error::orm must be drizzle or prisma."; exit 1 ;;
+          esac
+
+      - name: Comment schema diff on the PR
+        uses: neondatabase/schema-diff-action@80cfa8521628e890015b60f5291a7738926617dc # v1
+        env:
+          ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: ${{ inputs.schema-diff-allow-unsecure-node }}
+        with:
+          project_id: ${{ vars.NEON_PROJECT_ID }}
+          compare_branch: preview/pr-${{ github.event.number }}
+          api_key: ${{ secrets.NEON_API_KEY }}
+
+  cleanup:
+    name: Delete preview branch
+    # Fork and Dependabot runs hold no key and never create a branch.
+    if: >-
+      vars.NEON_PROJECT_ID != '' &&
+      github.event.action == 'closed' &&
+      github.actor != 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.fork != true
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && inputs.self-hosted-labels || '["ubuntu-latest"]') }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # Looks the branch up first: it may never have been created.
+      - name: Delete the Neon branch if it exists
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
+          BRANCH_NAME: preview/pr-${{ github.event.number }}
+        run: |
+          set -euo pipefail
+          api="https://console.neon.tech/api/v2/projects/$PROJECT_ID/branches"
+          branches="$(curl -sS --fail-with-body -H "Authorization: Bearer $NEON_API_KEY" \
+            -H "Accept: application/json" "$api?search=$BRANCH_NAME")"
+          id="$(jq -r --arg name "$BRANCH_NAME" \
+            'first(.branches[] | select(.name == $name) | .id) // empty' <<<"$branches")"
+          if [ -z "$id" ]; then
+            echo "No Neon branch named $BRANCH_NAME; nothing to delete."
+            exit 0
+          fi
+          curl -sS --fail-with-body -X DELETE -H "Authorization: Bearer $NEON_API_KEY" \
+            -H "Accept: application/json" "$api/$id" >/dev/null
+          echo "Deleted $BRANCH_NAME ($id)."
