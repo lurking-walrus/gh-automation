@@ -1,0 +1,46 @@
+name: Neon preview self-test
+
+# Proves .github/workflows/neon-preview.yml before apps pin it: tests/neon-preview/run-tests.sh runs
+# its checks against input they must pass and input they must refuse, and the
+# `call` job runs the reusable workflow itself from this commit.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/neon-preview.yml"
+      - ".github/workflows/neon-preview-selftest.yml"
+      - "tests/lib/**"
+      - "tests/neon-preview/**"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/neon-preview.yml"
+      - ".github/workflows/neon-preview-selftest.yml"
+      - "tests/lib/**"
+      - "tests/neon-preview/**"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    name: selftest
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux"]' || '["ubuntu-latest"]') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Run the Neon preview tests
+        run: tests/neon-preview/run-tests.sh
+
+  # This repository sets no NEON_PROJECT_ID, so both jobs skip: this proves the
+  # call, its inputs and its permissions are accepted.
+  call:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: write
+    uses: ./.github/workflows/neon-preview.yml

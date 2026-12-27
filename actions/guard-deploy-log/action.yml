@@ -1,0 +1,18 @@
+name: Deploy log guard
+description: >-
+  Sets GUARD_DEPLOY_LOG to the shared log guard at the commit you pinned. Run
+  each deploy command as "$GUARD_DEPLOY_LOG" <command>: output that carries a
+  Lambda environment, a secret value or a private key is withheld and the step
+  fails. Needs no token or permission.
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        SCRIPTS: ${{ github.action_path }}/../../scripts/deploy-guards
+      run: |
+        set -euo pipefail
+        guard="$(cd "$SCRIPTS" && pwd)/guard-deploy-log.sh"
+        [ -x "$guard" ] || { echo "::error::The log guard is missing from this action's checkout."; exit 1; }
+        echo "GUARD_DEPLOY_LOG=$guard" >> "$GITHUB_ENV"

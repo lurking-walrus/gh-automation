@@ -1,0 +1,102 @@
+name: Render smoke (reusable)
+
+# Reusable workflow: builds the calling app for production and runs its own
+# `pnpm smoke` script against it, which catches pages that only break in a
+# production build. The smoke script and its route list stay in the app. Call
+# it with:
+#
+#   on:
+#     pull_request:
+#     push:
+#       branches: [main]
+#   jobs:
+#     render-smoke:
+#       uses: lurking-walrus/gh-automation/.github/workflows/render-smoke.yml@<sha>
+#
+# Required-check context: "render-smoke / Render smoke (prod build)".
+
+on:
+  workflow_call:
+    inputs:
+      env:
+        description: "NAME=value lines exported to the build and the smoke. Placeholders only, never secrets: inputs print in the log"
+        type: string
+        default: |
+          DATABASE_URL=postgresql://smoke:smoke@localhost:5432/smoke
+          BETTER_AUTH_SECRET=render-smoke-placeholder-secret-not-used-in-prod
+          NEXT_PUBLIC_APP_URL=http://localhost:3000
+      build-command:
+        description: "Production build. Not `pnpm build` by default, which may run database steps first"
+        type: string
+        default: "pnpm exec next build"
+      smoke-command:
+        description: "Starts the built app and checks it"
+        type: string
+        default: "pnpm smoke"
+      working-directory:
+        description: "Directory holding package.json, pnpm-lock.yaml and .nvmrc"
+        type: string
+        default: "."
+      timeout-minutes:
+        description: "Job timeout"
+        type: number
+        default: 20
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  render-smoke:
+    name: Render smoke (prod build)
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux"]' || '["ubuntu-latest"]') }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Export placeholder settings
+        env:
+          SETTINGS: ${{ inputs.env }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            if ! [[ "$line" =~ ^[A-Z_][A-Z0-9_]*= ]]; then
+              echo "::error::Every line of the env input must be NAME=value."
+              exit 1
+            fi
+            printf '%s\n' "$line" >> "$GITHUB_ENV"
+          done <<<"$SETTINGS"
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          package_json_file: ${{ inputs.working-directory }}/package.json
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: ${{ inputs.working-directory }}/.nvmrc
+          # Self-hosted runners keep their own store; the hosted cache is only
+          # worth its transfer on hosted runners.
+          cache: ${{ (vars.USE_SELF_HOSTED_RUNNER == 'false' || !github.event.repository.private) && 'pnpm' || '' }}
+          cache-dependency-path: ${{ inputs.working-directory }}/pnpm-lock.yaml
+
+      - name: Install dependencies
+        working-directory: ${{ inputs.working-directory }}
+        run: pnpm install --frozen-lockfile
+
+      - name: Build (production)
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          BUILD_COMMAND: ${{ inputs.build-command }}
+        run: bash -euo pipefail -c "$BUILD_COMMAND"
+
+      - name: Render smoke
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          SMOKE_COMMAND: ${{ inputs.smoke-command }}
+        run: bash -euo pipefail -c "$SMOKE_COMMAND"

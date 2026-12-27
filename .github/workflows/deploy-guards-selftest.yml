@@ -1,0 +1,60 @@
+name: Deploy guards self-test
+
+# Proves .github/workflows/deploy-guards.yml before apps pin it: tests/deploy-guards/run-tests.sh runs
+# its checks against input they must pass and input they must refuse, and the
+# `call` job runs the reusable workflow itself from this commit.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/deploy-guards.yml"
+      - ".github/workflows/deploy-guards-selftest.yml"
+      - "tests/lib/**"
+      - "tests/deploy-guards/**"
+      - "scripts/deploy-guards/**"
+      - "actions/guard-deploy-log/**"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/deploy-guards.yml"
+      - ".github/workflows/deploy-guards-selftest.yml"
+      - "tests/lib/**"
+      - "tests/deploy-guards/**"
+      - "scripts/deploy-guards/**"
+      - "actions/guard-deploy-log/**"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    name: selftest
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux"]' || '["ubuntu-latest"]') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Run the deploy guard tests
+        run: tests/deploy-guards/run-tests.sh
+
+      # The action a deploy job uses: a command printing a fake secret must
+      # fail the step.
+      - uses: ./actions/guard-deploy-log
+      - name: Deploy a fixture that prints a fake secret
+        id: leak
+        continue-on-error: true
+        run: '"$GUARD_DEPLOY_LOG" bash tests/deploy-guards/fixtures/print-fake-secret.sh'
+      - name: The guard must have failed it
+        env:
+          OUTCOME: ${{ steps.leak.outcome }}
+        run: |
+          [ -x "$GUARD_DEPLOY_LOG" ] || { echo "::error::The action set no guard."; exit 1; }
+          [ "$OUTCOME" = failure ] || { echo "::error::The log guard passed a fake secret."; exit 1; }
+
+  call:
+    uses: ./.github/workflows/deploy-guards.yml
+    with:
+      migrations-path: "tests/deploy-guards/*.sql"
