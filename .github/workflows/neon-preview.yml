@@ -3,7 +3,19 @@ name: Neon preview (reusable)
 # Reusable workflow: gives each pull request its own Neon database branch, runs
 # the app's migrations against it, comments the schema diff, and deletes the
 # branch when the PR closes. Does nothing until the caller sets the
-# NEON_PROJECT_ID variable. Call it with:
+# NEON_PROJECT_ID variable.
+#
+# A preview branch is removed by the first of these that happens:
+#   1. the cleanup job, when the PR is closed or merged. Both jobs share one
+#      concurrency group per PR, so cleanup waits for a migration in progress
+#      instead of running before its branch exists.
+#   2. Neon's own expiry, set when the branch is created (1 to 30 days). This
+#      covers a cancelled cleanup run, and a PR closed by a workflow's
+#      GITHUB_TOKEN, which starts no `closed` run.
+# Both jobs only ever name `preview/pr-<number>`, and refuse a branch that Neon
+# marks default, primary or protected.
+#
+# Call it with:
 #
 #   on:
 #     pull_request:
@@ -80,12 +92,16 @@ jobs:
   branch:
     name: Create branch + migrate
     if: >-
+      github.event_name == 'pull_request' &&
       vars.NEON_PROJECT_ID != '' &&
       github.event.action != 'closed' &&
       github.actor != 'dependabot[bot]' &&
       github.event.pull_request.head.repo.fork != true &&
       (!inputs.require-self-hosted-guard || vars.USE_SELF_HOSTED_RUNNER == 'false')
     runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && inputs.self-hosted-labels || '["ubuntu-latest"]') }}
+    concurrency:
+      group: neon-preview-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
     timeout-minutes: 20
     permissions:
       contents: read
@@ -108,18 +124,63 @@ jobs:
       - name: Set the branch expiry
         env:
           DAYS: ${{ inputs.expires-after-days }}
-        run: echo "EXPIRES_AT=$(date -u --date "+${DAYS} days" +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_ENV"
+        run: |
+          set -euo pipefail
+          # The expiry is what removes a branch no cleanup run reaches.
+          if ! [[ "$DAYS" =~ ^([1-9]|[12][0-9]|30)$ ]]; then
+            echo "::error::expires-after-days must be a whole number from 1 to 30."
+            exit 1
+          fi
+          echo "EXPIRES_AT=$(date -u --date "+${DAYS} days" +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_ENV"
+
+      # Asked for now, not read from the event: a queued or re-run job may
+      # start after the PR closed.
+      - name: Check the pull request and the branch
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API_URL: ${{ github.api_url }}
+          REPOSITORY: ${{ github.repository }}
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::No pull request number."
+            exit 1
+          fi
+          state="$(curl -sS --fail-with-body --retry 3 -H "Authorization: Bearer $GH_TOKEN" \
+            "$API_URL/repos/$REPOSITORY/pulls/$PR_NUMBER" | jq -er .state)"
+          if [ "$state" != open ]; then
+            echo "The pull request is $state: no preview branch."
+            echo "go=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          name="preview/pr-$PR_NUMBER"
+          branches="$(curl -sS --fail-with-body --retry 3 -H "Authorization: Bearer $NEON_API_KEY" \
+            -H "Accept: application/json" \
+            "https://console.neon.tech/api/v2/projects/$PROJECT_ID/branches?search=$name&limit=10000")"
+          kept="$(jq -r --arg name "$name" \
+            '[.branches[] | select(.name == $name and (.default or .primary or .protected))] | length' <<<"$branches")"
+          if [ "$kept" != 0 ]; then
+            echo "::error::$name is a default or protected branch; it is not migrated."
+            exit 1
+          fi
+          echo "go=true" >>"$GITHUB_OUTPUT"
 
       - name: Create Neon branch
         id: neon
+        if: steps.guard.outputs.go == 'true'
         uses: neondatabase/create-branch-action@72ed4f69a12b6be9c16aebfad893f6a21e9aba8b # v6.4.0
         with:
           project_id: ${{ vars.NEON_PROJECT_ID }}
-          branch_name: preview/pr-${{ github.event.number }}
+          branch_name: preview/pr-${{ github.event.pull_request.number }}
           api_key: ${{ secrets.NEON_API_KEY }}
           expires_at: ${{ env.EXPIRES_AT }}
 
       - name: Apply migrations to the preview branch
+        if: steps.guard.outputs.go == 'true'
         env:
           DATABASE_URL: ${{ steps.neon.outputs[inputs.db-url-output] }}
           ORM: ${{ inputs.orm }}
@@ -144,44 +205,69 @@ jobs:
           esac
 
       - name: Comment schema diff on the PR
+        if: steps.guard.outputs.go == 'true'
         uses: neondatabase/schema-diff-action@80cfa8521628e890015b60f5291a7738926617dc # v1
         env:
           ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: ${{ inputs.schema-diff-allow-unsecure-node }}
         with:
           project_id: ${{ vars.NEON_PROJECT_ID }}
-          compare_branch: preview/pr-${{ github.event.number }}
+          compare_branch: preview/pr-${{ github.event.pull_request.number }}
           api_key: ${{ secrets.NEON_API_KEY }}
 
   cleanup:
     name: Delete preview branch
-    # Fork and Dependabot runs hold no key and never create a branch.
+    # Fork runs hold no key and never create a branch. Whoever closes the PR,
+    # this runs: a branch may date from before a bot closed it.
     if: >-
+      github.event_name == 'pull_request' &&
       vars.NEON_PROJECT_ID != '' &&
       github.event.action == 'closed' &&
-      github.actor != 'dependabot[bot]' &&
       github.event.pull_request.head.repo.fork != true
     runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && inputs.self-hosted-labels || '["ubuntu-latest"]') }}
+    concurrency:
+      group: neon-preview-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
     timeout-minutes: 10
-    permissions:
-      contents: read
+    permissions: {}
     steps:
       # Looks the branch up first: it may never have been created.
       - name: Delete the Neon branch if it exists
         env:
           NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
           PROJECT_ID: ${{ vars.NEON_PROJECT_ID }}
-          BRANCH_NAME: preview/pr-${{ github.event.number }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
+          if ! [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::No pull request number."
+            exit 1
+          fi
+          if [ -z "$NEON_API_KEY" ]; then
+            # Dependabot runs are given no Actions secrets.
+            if [ "$ACTOR" = "dependabot[bot]" ]; then
+              echo "::notice::No Neon key on a Dependabot run; a branch left over expires by itself."
+              exit 0
+            fi
+            echo "::error::NEON_API_KEY was not passed."
+            exit 1
+          fi
+          name="preview/pr-$PR_NUMBER"
           api="https://console.neon.tech/api/v2/projects/$PROJECT_ID/branches"
-          branches="$(curl -sS --fail-with-body -H "Authorization: Bearer $NEON_API_KEY" \
-            -H "Accept: application/json" "$api?search=$BRANCH_NAME")"
-          id="$(jq -r --arg name "$BRANCH_NAME" \
-            'first(.branches[] | select(.name == $name) | .id) // empty' <<<"$branches")"
-          if [ -z "$id" ]; then
-            echo "No Neon branch named $BRANCH_NAME; nothing to delete."
+          branches="$(curl -sS --fail-with-body --retry 3 -H "Authorization: Bearer $NEON_API_KEY" \
+            -H "Accept: application/json" "$api?search=$name&limit=10000")"
+          found="$(jq -c --arg name "$name" \
+            'first(.branches[] | select(.name == $name)) // empty' <<<"$branches")"
+          if [ -z "$found" ]; then
+            echo "No Neon branch named $name; nothing to delete."
             exit 0
           fi
-          curl -sS --fail-with-body -X DELETE -H "Authorization: Bearer $NEON_API_KEY" \
-            -H "Accept: application/json" "$api/$id" >/dev/null
-          echo "Deleted $BRANCH_NAME ($id)."
+          if [ "$(jq '.default or .primary or .protected' <<<"$found")" != false ]; then
+            echo "::error::$name is a default or protected branch; it is not deleted."
+            exit 1
+          fi
+          id="$(jq -r .id <<<"$found")"
+          # Neon answers "locked" while the branch has an operation running.
+          curl -sS --fail-with-body --retry 5 --retry-all-errors -X DELETE \
+            -H "Authorization: Bearer $NEON_API_KEY" -H "Accept: application/json" "$api/$id" >/dev/null
+          echo "Deleted $name ($id)."
