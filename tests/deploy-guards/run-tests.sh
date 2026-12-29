@@ -48,37 +48,37 @@ in_app() { (cd "$work/app" && "$@"); }
 logs() { new_repo; printf '%s\n' "$1" >"$work/app/scripts/deploy.sh"; git -C "$work/app" add -A; expect "$2" "check-deploy-logs $2: $1" in_app bash "$scripts/check-deploy-logs.sh"; }
 
 # This repository runs the check on itself, so no line here spells a Lambda call out.
-aws_lambda='aws lambda'
-logs "$aws_lambda update-function-code --function-name f --query FunctionArn --output text" pass
-logs "$aws_lambda update-function-code --function-name f" fail
+aws_fn='aws lambda'
+logs "$aws_fn update-function-code --function-name f --query FunctionArn --output text" pass
+logs "$aws_fn update-function-code --function-name f" fail
 logs 'aws secretsmanager get-secret-value --secret-id x' fail # deploy-log-ok: fixture
 logs 'set -x' fail
 logs 'printenv' fail
 logs 'set -x # deploy-log-ok: fixture' pass
 
 # The Lambda rule wants a --query that leaves the environment out, or stdout sent away.
-lambda="$aws_lambda update-function-configuration --function-name f"
-logs "$lambda --output text" fail # deploy-log-ok: fixture
-logs "$lambda --query Environment" fail # deploy-log-ok: fixture
-logs "$lambda --query 'Environment.Variables' --output text" fail # deploy-log-ok: fixture
-logs "$lambda --query @" fail # deploy-log-ok: fixture
-logs "$lambda --query '*'" fail # deploy-log-ok: fixture
-logs "$lambda --query \"\$QUERY\"" fail # deploy-log-ok: fixture
-logs "$lambda --query FunctionArn --query Environment" fail # deploy-log-ok: fixture
-logs "$lambda 2>/dev/null" fail # deploy-log-ok: fixture
+lambda="$aws_fn update-function-configuration --function-name f"
+logs "$lambda --output text" fail
+logs "$lambda --query Environment" fail
+logs "$lambda --query 'Environment.Variables' --output text" fail
+logs "$lambda --query @" fail
+logs "$lambda --query '*'" fail
+logs "$lambda --query \"\$QUERY\"" fail
+logs "$lambda --query FunctionArn --query Environment" fail
+logs "$lambda 2>/dev/null" fail
 logs "$lambda --query LastUpdateStatus --output text" pass
-logs "$lambda --query '{arn: FunctionArn, layers: Layers[*].Arn}'" pass # deploy-log-ok: fixture
-logs "$lambda >/dev/null" pass # deploy-log-ok: fixture
-logs "$lambda > /dev/null 2>&1" pass # deploy-log-ok: fixture
-logs "$lambda &>/dev/null" pass # deploy-log-ok: fixture
-logs "Q='{arn: FunctionArn}'"$'\n'"$lambda --query \"\$Q\"" pass # deploy-log-ok: fixture
-logs "Q='Environment'"$'\n'"$lambda --query \"\$Q\"" fail # deploy-log-ok: fixture
-logs "Q='FunctionArn'"$'\n'"[ -z \"\$X\" ] || Q=\$X"$'\n'"$lambda --query \"\$Q\"" fail # deploy-log-ok: fixture
-logs "$aws_lambda create-function --function-name f --output text" fail
+logs "$lambda --query '{arn: FunctionArn, layers: Layers[*].Arn}'" pass
+logs "$lambda >/dev/null" pass
+logs "$lambda > /dev/null 2>&1" pass
+logs "$lambda &>/dev/null" pass
+logs "Q='{arn: FunctionArn}'"$'\n'"$lambda --query \"\$Q\"" pass
+logs "Q='Environment'"$'\n'"$lambda --query \"\$Q\"" fail
+logs "Q='FunctionArn'"$'\n'"[ -z \"\$X\" ] || Q=\$X"$'\n'"$lambda --query \"\$Q\"" fail
+logs "$aws_fn create-function --function-name f --output text" fail
 
 # at <pass|fail> <path> <content>: the same checks on a file anywhere.
 at() { new_repo; mkdir -p "$(dirname "$work/app/$2")"; printf '%s\n' "$3" >"$work/app/$2"; git -C "$work/app" add -A; expect "$1" "check-deploy-logs $1: $2: $3" in_app bash "$scripts/check-deploy-logs.sh"; }
-call="$aws_lambda update-function-configuration --function-name f"
+call="$aws_fn update-function-configuration --function-name f"
 for path in Makefile ops/Makefile deploy.mk .github/actions/deploy/action.yml .github/scripts/deploy .github/NOTES.md scripts/deploy.mjs scripts/release.test.sh; do
   at fail "$path" "	$call"
 done
@@ -89,26 +89,26 @@ at fail .github/actions/deploy/action.yml '      run: set -x'
 at pass .github/NOTES.md 'Never run printenv or set -x in a workflow.' # deploy-log-ok: fixture
 
 # A marker does not excuse a Lambda call that prints the environment.
-logs "$lambda # deploy-log-ok: fixture" fail # deploy-log-ok: fixture
+logs "$lambda # deploy-log-ok: fixture" fail
 # A multi-line array ends at its closing parenthesis, wherever on the line that is.
-logs $'x=(\n  a b)\n'"$lambda" fail # deploy-log-ok: fixture
-logs $'x=(\n  a "$(date)")\n'"$lambda" fail # deploy-log-ok: fixture
+logs $'x=(\n  a b)\n'"$lambda" fail
+logs $'x=(\n  a "$(date)")\n'"$lambda" fail
 logs $'x=(\n  a b)  # note\nset -x' fail
 logs $'x=(\n  $(date)\n  ")"\n  b)\nprintenv' fail
-logs $'x=(\n  a b\n'"$lambda" fail # deploy-log-ok: fixture
+logs $'x=(\n  a b\n'"$lambda" fail
 # Another command's --query inside an array does not narrow this one.
-logs $'x=(\n  '"$lambda"$'\n  aws s3 ls --query Name\n)' fail # deploy-log-ok: fixture
-logs $'x=(\n  $('"$lambda"$')\n  $(aws s3 ls --query Name)\n)' fail # deploy-log-ok: fixture
-logs $'x=(\n  "'"$lambda"$'"\n  "aws s3 ls --query Name"\n)' fail # deploy-log-ok: fixture
-logs $'x=(\n  '"$lambda"$'\n  # --query FunctionArn\n)' fail # deploy-log-ok: fixture
+logs $'x=(\n  '"$lambda"$'\n  aws s3 ls --query Name\n)' fail
+logs $'x=(\n  $('"$lambda"$')\n  $(aws s3 ls --query Name)\n)' fail
+logs $'x=(\n  "'"$lambda"$'"\n  "aws s3 ls --query Name"\n)' fail
+logs $'x=(\n  '"$lambda"$'\n  # --query FunctionArn\n)' fail
 # One command's arguments spread over an array still count together.
-logs $'x=(\n  '"$lambda"$'\n  --zip-file "fileb://$(pwd)/a.zip"\n  --query FunctionArn\n)' pass # deploy-log-ok: fixture
-logs $'x=(\n  lambda update-function-code\n  --function-name "$f"\n  --query FunctionArn)\n"${AWS[@]}" "${x[@]}"' pass # deploy-log-ok: fixture
+logs $'x=(\n  '"$lambda"$'\n  --zip-file "fileb://$(pwd)/a.zip"\n  --query FunctionArn\n)' pass
+logs $'x=(\n  '"${aws_fn#aws }"$' update-function-code\n  --function-name "$f"\n  --query FunctionArn)\n"${AWS[@]}" "${x[@]}"' pass
 # JavaScript: code after a block comment is still code.
-at fail .github/x.mjs "/* note */ run('$call')" # deploy-log-ok: fixture
-at fail scripts/deploy.mjs "  /* a */ /* b */ run('$call')" # deploy-log-ok: fixture
-at pass .github/x.mjs "/* $call */" # deploy-log-ok: fixture
-at pass .github/x.mjs "/* note */ // $call" # deploy-log-ok: fixture
+at fail .github/x.mjs "/* note */ run('$call')"
+at fail scripts/deploy.mjs "  /* a */ /* b */ run('$call')"
+at pass .github/x.mjs "/* $call */"
+at pass .github/x.mjs "/* note */ // $call"
 at pass .github/x.mjs "/* $call"
 at pass .github/x.mjs " * $call"
 
