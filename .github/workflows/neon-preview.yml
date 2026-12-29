@@ -46,7 +46,8 @@ on:
       self-hosted-labels:
         description: "Runner labels (JSON) a private caller uses when the fleet is on. [\"ubuntu-latest\"] keeps the Neon key off self-hosted runners"
         type: string
-        default: '["self-hosted","Linux"]'
+        # `X64`: jobs holding the Neon key stay on the x64 fleet by default.
+        default: '["self-hosted","Linux","X64"]'
       node-version:
         description: "Node.js version. Empty = the caller's .nvmrc"
         type: string
