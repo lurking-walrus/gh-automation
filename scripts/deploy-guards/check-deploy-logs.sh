@@ -19,7 +19,8 @@
 #     `export -p`, `declare -x`) or of SST secrets (`sst secret list` whose
 #     output is not captured in $( )).
 # Comment lines are skipped. A line that must stay can end in
-# `# deploy-log-ok: <reason>`.
+# `# deploy-log-ok: <reason>`, except a Lambda call: no comment keeps the
+# environment out of the log.
 
 set -euo pipefail
 
@@ -51,6 +52,8 @@ fi
 
 # Joins backslash-continued lines and multi-line bash array literals into
 # one command, skips comment lines, and prints file:line:reason per finding.
+# An array element that starts a command of its own is judged on its own by
+# the Lambda rule, so another command's --query does not narrow a call.
 # shellcheck disable=SC2016
 program='
 	# A query that cannot return the environment.
@@ -108,40 +111,94 @@ program='
 	function discarded(cmd) {
 		return cmd ~ /(^|[^0-9&>])1?>>?[ \t]*\/dev\/null/ || cmd ~ /(&>>?|>&)[ \t]*\/dev\/null/
 	}
-	FNR == 1 { buf = ""; array = 0; split("", literal); split("", other) }
+	# How many parentheses the line leaves open, outside quotes and comments.
+	function opened(text) {
+		gsub("\\\\.|\"([^\"\\\\]|\\\\.)*\"|" sq "[^" sq "]*" sq, "", text)
+		sub(/(^|[ \t])#.*$/, "", text)
+		return gsub(/\(/, "", text) - gsub(/\)/, "", text)
+	}
+	# True when an array element is a command line of its own.
+	function starts_command(text) {
+		sub(/^\[[^]]*\]=/, "", text)
+		sub("^[\"" sq "]", "", text)
+		sub(/^\$\([ \t]*/, "", text)
+		return text ~ /^(aws|"?\$[{]?[A-Za-z_][A-Za-z0-9_]*(\[@\])?[}]?"?)[ \t]+[a-z]/
+	}
+	function judge(cmd, at,    part, n, i, whole) {
+		n = split(cmd, part, "\034")
+		whole = cmd
+		gsub(/\034/, " ", whole)
+		assigned(whole)
+		for (i = 1; i <= n; i++)
+			if (part[i] ~ /lambda[ \t]+(create-function|update-function-code|update-function-configuration)([^-a-zA-Z0-9]|$)/ &&
+			    !narrowed(part[i]) && !discarded(part[i])) {
+				printf "%s:%d:lambda\n", file, at
+				break
+			}
+		if (lambda_only || whole ~ /# deploy-log-ok:/) return
+		others(whole, at)
+	}
+	# An array that never closed was not an array: judge its lines one by one.
+	function unclosed(    i) {
+		if (array) for (i = 1; i <= held; i++) judge(text_of[i], line_of[i])
+		buf = ""
+		array = 0
+	}
+	FNR == 1 { unclosed(); file = FILENAME; split("", literal); split("", other) }
+	END { unclosed() }
 	{
 		line = $0
 		sub(/^[ \t]+/, "", line)
-		if (buf == "" && line ~ /^#/) next
-		if (buf == "" && FILENAME ~ /\.(m?js|cjs|ts|mts|tsx)$/ && line ~ /^(\/\/|\/\*|\*)/) next
-		if (buf == "") { buf = line; start = FNR } else { buf = buf " " line }
-		if (line ~ /\\$/) next
-		if (!array && line ~ /=\($/) { array = 1; next }
-		if (array && line !~ /^\)/) next
+		if ((buf == "" || array) && line ~ /^#/) next
+		if (buf == "" && FILENAME ~ /\.(m?js|cjs|ts|mts|tsx)$/) {
+			# Code after a block comment is still code.
+			while (line ~ /^\/\*/ && (end = index(substr(line, 3), "*/"))) {
+				line = substr(line, end + 4)
+				sub(/^[ \t]+/, "", line)
+				if (line == "") next
+			}
+			if (line ~ /^(\/\/|\/\*|\*)/) next
+		}
+		if (buf == "") { buf = line; start = FNR }
+		else { buf = buf (array && starts_command(line) ? "\034" : " ") line }
+		if (array) {
+			text_of[++held] = line
+			line_of[held] = FNR
+			depth += opened(line)
+			if (depth > 0 && line !~ /^\)/) next
+		} else {
+			if (line ~ /\\$/) next
+			if (line ~ /=\($/) {
+				array = 1
+				depth = 1
+				held = 1
+				text_of[1] = line
+				line_of[1] = FNR
+				next
+			}
+		}
+		if (line ~ /\\$/) { array = 0; next }
 		array = 0
 		cmd = buf
 		buf = ""
-		assigned(cmd)
-		if (cmd ~ /# deploy-log-ok:/) next
+		judge(cmd, start)
+	}
+	function others(cmd, at,    msg) {
 		# A message that names a command does not run it.
 		msg = (cmd ~ /^(echo|printf)[ \t]/)
-		if (cmd ~ /lambda[ \t]+(create-function|update-function-code|update-function-configuration)([^-a-zA-Z0-9]|$)/ &&
-		    !narrowed(cmd) && !discarded(cmd))
-			printf "%s:%d:lambda\n", FILENAME, start
-		if (lambda_only) next
 		if ((cmd ~ /secretsmanager[ \t]+get-secret-value/ ||
 		     (cmd ~ /ssm[ \t]+get-parameters?(-by-path)?([^-a-zA-Z0-9]|$)/ && cmd ~ /--with-decryption/)) &&
 		    cmd !~ /\$\(/ && cmd !~ /`/ && cmd !~ />[ \t]*[^ \t&]/)
-			printf "%s:%d:secret-read\n", FILENAME, start
+			printf "%s:%d:secret-read\n", file, at
 		if (!msg && (cmd ~ /(^|[;&|( \t])set[ \t]+(-[a-zA-Z]*x[a-zA-Z]*|-o[ \t]+xtrace)([ \t;]|$)/ ||
 		    cmd ~ /(^|[;&|( \t"])(ba)?sh[ \t]+-[a-zA-Z]*x[a-zA-Z]*([ \t]|$)/ ||
 		    cmd ~ /shell:[ \t]*bash[ \t]+-[a-zA-Z]*x/))
-			printf "%s:%d:xtrace\n", FILENAME, start
+			printf "%s:%d:xtrace\n", file, at
 		if (!msg && (cmd ~ /(^|[;&|(][ \t]*|run:[ \t]+)(env|printenv)[ \t]*($|[|;>&])/ ||
 		    cmd ~ /(^|[;&|( \t])printenv([ \t]|$)/ ||
 		    cmd ~ /(^|[;&|( \t])(export[ \t]+-p|declare[ \t]+-[a-zA-Z]*x)([ \t;|]|$)/ ||
 		    (cmd ~ /sst[ \t]+secret[ \t]+list/ && cmd !~ /\$\(/)))
-			printf "%s:%d:env-dump\n", FILENAME, start
+			printf "%s:%d:env-dump\n", file, at
 	}
 '
 # A failing awk must fail the check, so each run is its own assignment.
@@ -167,6 +224,7 @@ while IFS=: read -r file line reason; do
 	xtrace) msg="Shell tracing echoes every expanded command, secrets included. Remove it." ;;
 	env-dump) msg="This prints the environment or SST secrets. Print the names you need instead." ;;
 	esac
-	echo "::error file=${file},line=${line},title=Secret could reach the deploy log::${msg} (A line that must stay can end in # deploy-log-ok: <reason>.)"
+	[ "$reason" = lambda ] || msg="$msg (A line that must stay can end in # deploy-log-ok: <reason>.)"
+	echo "::error file=${file},line=${line},title=Secret could reach the deploy log::${msg}"
 done <<<"$hits"
 exit 1
