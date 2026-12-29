@@ -228,7 +228,11 @@ jobs:
 | Input | What it does |
 | --- | --- |
 | `extra-deploy-pattern` | Extended regular expression for the repository's own deploy commands. It adds to the built-in SST and `db:deploy` pattern and cannot replace it. |
-| `migrations-path` | git pathspec of migration files. Set it to fail new destructive SQL unless the PR has the `destructive-migration` label. |
+| `migrations-path` | git pathspec of migration files. Set it to fail new destructive SQL, and SQL the check cannot read, unless the PR has the `destructive-migration` label. |
+
+A mutating `aws lambda` call must send its answer to `/dev/null` or narrow it with
+a literal `--query` that leaves out the environment (written on the call, or in a
+variable assigned in the same file).
 
 Required-check contexts: **`deploy-guards / Deploy logs print no secrets`**,
 plus **`deploy-guards / Destructive migration check`** with `migrations-path`.

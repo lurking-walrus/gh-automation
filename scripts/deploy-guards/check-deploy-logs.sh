@@ -6,9 +6,10 @@
 # log. Run from the root of the repository to check, by the
 # deploy-guards workflow on every pull request. It reports, with file and line:
 #   - a mutating `aws lambda` call (create-function, update-function-code,
-#     update-function-configuration) that neither narrows its answer with
-#     --query or --output text nor sends it to /dev/null: the answer carries
-#     the function's whole environment;
+#     update-function-configuration) that neither narrows its answer with a
+#     literal --query that leaves out the environment nor sends it to
+#     /dev/null: the answer carries the function's whole environment. This rule
+#     also reads every other file under .github/ and scripts/;
 #   - a secret read (`secretsmanager get-secret-value`, `ssm get-parameter(s)`
 #     or `get-parameters-by-path` with --with-decryption) whose answer is not
 #     captured in $( ) or redirected;
@@ -22,27 +23,97 @@
 
 set -euo pipefail
 
-# Shell scripts, extensionless files under scripts/ (hooks and the like) and
-# workflows. JavaScript, TypeScript and Python are left out: these patterns
-# read shell.
+# Every rule reads shell scripts, Makefiles, extensionless files under scripts/
+# (hooks and the like) and the workflows, actions and scripts under .github/.
+# Those patterns read shell, so JavaScript, TypeScript, Python and documents are
+# left out of them; the Lambda rule reads those too when they are under .github/
+# or scripts/.
 # No mapfile: macOS still ships bash 3.2.
+listed="$(git -c core.quotePath=false ls-files -- '*.sh' '*.bash' 'scripts/**' '.github/**' \
+	':(glob)**/Makefile' ':(glob)**/makefile' ':(glob)**/GNUmakefile' '*.mk' |
+	grep -v -e '^scripts/check-deploy-logs\.sh$' -e '^scripts/deploy-guards/check-deploy-logs\.sh$' || true)"
 files=()
-while IFS= read -r f; do files+=("$f"); done < <(git ls-files -- '*.sh' '*.bash' 'scripts/**' '.github/workflows/*.yml' '.github/workflows/*.yaml' |
-	grep -Ev '\.(m?js|cjs|ts|mts|tsx|py|json|md|txt)$' |
-	grep -v -e '\.test\.' -e '/__tests__/' -e '^scripts/check-deploy-logs\.sh$' -e '^scripts/deploy-guards/check-deploy-logs\.sh$' || true)
-if [ "${#files[@]}" -eq 0 ]; then
+others=()
+not_shell='\.(m?js|cjs|ts|mts|tsx|py|json|md|txt)$|\.test\.|/__tests__/'
+while IFS= read -r f; do
+	[ -n "$f" ] || continue
+	if [[ "$f" =~ $not_shell ]]; then
+		others+=("$f")
+	else
+		files+=("$f")
+	fi
+done <<<"$listed"
+total=$((${#files[@]} + ${#others[@]}))
+if [ "$total" -eq 0 ]; then
 	echo "No scripts or workflows to check."
 	exit 0
 fi
 
 # Joins backslash-continued lines and multi-line bash array literals into
 # one command, skips comment lines, and prints file:line:reason per finding.
-hits="$(awk '
-	FNR == 1 { buf = ""; array = 0 }
+# shellcheck disable=SC2016
+program='
+	# A query that cannot return the environment.
+	function safe(value) {
+		gsub(/\[\*\]/, "[]", value)
+		return value != "" && value !~ /[$@*`]/ && tolower(value) !~ /environment/
+	}
+	# Remembers variables that only ever hold such a query, written out in this
+	# file, so that --query "$NAME" can be read. Any other assignment to the
+	# name rules it out.
+	function assigned(cmd,    rest, name, value, quote, whole) {
+		rest = cmd
+		whole = 1
+		sub(/^(readonly|local|export)[ \t]+/, "", rest)
+		while (match(rest, /(^|[ \t;&|(])[A-Za-z_][A-Za-z0-9_]*[+]?=/)) {
+			name = substr(rest, RSTART, RLENGTH - 1)
+			sub(/^[ \t;&|(]/, "", name)
+			value = substr(rest, RSTART + RLENGTH)
+			quote = substr(value, 1, 1)
+			if (whole && RSTART == 1 && (quote == sq || quote == "\"") &&
+			    index(substr(value, 2), quote) == length(value) - 1 &&
+			    safe(substr(value, 2, length(value) - 2)))
+				literal[name] = 1
+			else
+				other[name] = 1
+			whole = 0
+			rest = value
+		}
+	}
+	# True when every --query is one that cannot return the environment.
+	function narrowed(cmd,    rest, value, quote, end, seen, name) {
+		rest = cmd
+		seen = 0
+		while (match(rest, /--query([ \t]+|=)/)) {
+			rest = substr(rest, RSTART + RLENGTH)
+			quote = substr(rest, 1, 1)
+			if (quote == "\"" || quote == sq) {
+				end = index(substr(rest, 2), quote)
+				if (end == 0) return 0
+				value = substr(rest, 2, end - 1)
+			} else {
+				value = rest
+				sub(/[ \t;|&<>].*$/, "", value)
+				sub(/[)"`,]+$/, "", value)
+			}
+			name = value
+			gsub(/^[$][{]?|[}]$/, "", name)
+			if (!safe(value) && !((value == "$" name || value == "${" name "}") &&
+			    name in literal && !(name in other))) return 0
+			seen = 1
+		}
+		return seen
+	}
+	# Standard output, not only standard error, goes to /dev/null.
+	function discarded(cmd) {
+		return cmd ~ /(^|[^0-9&>])1?>>?[ \t]*\/dev\/null/ || cmd ~ /(&>>?|>&)[ \t]*\/dev\/null/
+	}
+	FNR == 1 { buf = ""; array = 0; split("", literal); split("", other) }
 	{
 		line = $0
 		sub(/^[ \t]+/, "", line)
 		if (buf == "" && line ~ /^#/) next
+		if (buf == "" && FILENAME ~ /\.(m?js|cjs|ts|mts|tsx)$/ && line ~ /^(\/\/|\/\*|\*)/) next
 		if (buf == "") { buf = line; start = FNR } else { buf = buf " " line }
 		if (line ~ /\\$/) next
 		if (!array && line ~ /=\($/) { array = 1; next }
@@ -50,12 +121,14 @@ hits="$(awk '
 		array = 0
 		cmd = buf
 		buf = ""
+		assigned(cmd)
 		if (cmd ~ /# deploy-log-ok:/) next
 		# A message that names a command does not run it.
 		msg = (cmd ~ /^(echo|printf)[ \t]/)
 		if (cmd ~ /lambda[ \t]+(create-function|update-function-code|update-function-configuration)([^-a-zA-Z0-9]|$)/ &&
-		    cmd !~ /--query|--output[ \t]+text|>[ \t]*\/dev\/null/)
+		    !narrowed(cmd) && !discarded(cmd))
 			printf "%s:%d:lambda\n", FILENAME, start
+		if (lambda_only) next
 		if ((cmd ~ /secretsmanager[ \t]+get-secret-value/ ||
 		     (cmd ~ /ssm[ \t]+get-parameters?(-by-path)?([^-a-zA-Z0-9]|$)/ && cmd ~ /--with-decryption/)) &&
 		    cmd !~ /\$\(/ && cmd !~ /`/ && cmd !~ />[ \t]*[^ \t&]/)
@@ -70,16 +143,26 @@ hits="$(awk '
 		    (cmd ~ /sst[ \t]+secret[ \t]+list/ && cmd !~ /\$\(/)))
 			printf "%s:%d:env-dump\n", FILENAME, start
 	}
-' "${files[@]}")"
+'
+# A failing awk must fail the check, so each run is its own assignment.
+hits=""
+if [ "${#files[@]}" -gt 0 ]; then
+	hits="$(LC_ALL=C awk -v sq="'" -v lambda_only=0 "$program" "${files[@]}")"
+fi
+if [ "${#others[@]}" -gt 0 ]; then
+	more="$(LC_ALL=C awk -v sq="'" -v lambda_only=1 "$program" "${others[@]}")"
+	hits="$hits${hits:+${more:+
+}}$more"
+fi
 
 if [ -z "$hits" ]; then
-	echo "None of ${#files[@]} scripts and workflows can print a secret into the log."
+	echo "None of ${total} scripts and workflows can print a secret into the log."
 	exit 0
 fi
 
 while IFS=: read -r file line reason; do
 	case "$reason" in
-	lambda) msg="This call prints the function configuration, environment variables included. Add --query FunctionArn --output text, or send the output to /dev/null." ;;
+	lambda) msg="This call prints the function configuration, environment variables included. Add --query FunctionArn --output text (a literal query without the environment), or send the output to /dev/null." ;;
 	secret-read) msg="This call prints a secret value. Capture it in \$( ) with --query and --output text, or redirect it." ;;
 	xtrace) msg="Shell tracing echoes every expanded command, secrets included. Remove it." ;;
 	env-dump) msg="This prints the environment or SST secrets. Print the names you need instead." ;;
