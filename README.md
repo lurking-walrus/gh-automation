@@ -268,6 +268,38 @@ context: **`secret-scan / Gitleaks (full history)`**. Inputs: `config-path`,
 `full-history`, `harden-runner` (audit mode, off by default),
 `timeout-minutes`, and `gitleaks-version` with its two checksums.
 
+### Guard actions: the same checks under your own check name
+A reusable workflow reports as `<caller job> / <job>`. A repository whose rules
+require a check by its plain name keeps its own job and uses these as steps, so
+nothing in the rules changes. Each checks the repository out itself and needs
+only `contents: read`.
+
+```yaml
+jobs:
+  deploy-log-secrets:
+    name: Deploy logs print no secrets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: lurking-walrus/gh-automation/actions/deploy-guards@<sha>
+        with:
+          extra-deploy-pattern: 'tofu[[:space:]]+apply'
+
+  gitleaks:
+    name: Gitleaks (full history)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: lurking-walrus/gh-automation/actions/secret-scan@<sha>
+```
+
+| Action | Inputs |
+| --- | --- |
+| `actions/deploy-guards` | `extra-deploy-pattern` |
+| `actions/check-migrations` | `migrations-path` (required; call it on `pull_request` only, with the `labeled` and `unlabeled` types) |
+| `actions/secret-scan` | `all-branches` (default `true`, unlike `secret-scan.yml`), `config-path` |
+
+Moving a repository over: pass its current deploy pattern, unchanged, as
+`extra-deploy-pattern`, so nothing it flags today stops being flagged.
+
 ### `render-smoke.yml`
 Builds the app for production and runs its own `pnpm smoke` script. The list of
 routes to check stays in the app.

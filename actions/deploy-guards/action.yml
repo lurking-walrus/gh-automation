@@ -1,0 +1,39 @@
+name: Deploy guards
+description: >-
+  The checks of deploy-guards.yml as steps, for a caller that keeps its own job
+  and so its own required-check name. Checks the repository out itself. Needs
+  only contents: read.
+
+inputs:
+  extra-deploy-pattern:
+    description: "Extended regular expression for this repository's own deploy commands, added to the built-in SST and db:deploy pattern"
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+
+    - name: Refuse to check nothing
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ -z "$(git ls-files -- '.github/workflows/*.yml' '.github/workflows/*.yaml')" ]; then
+          echo "::error::No workflow is checked out here, so there is nothing to check."
+          exit 1
+        fi
+
+    - name: Check scripts and workflows for calls that print secrets
+      shell: bash
+      env:
+        SCRIPTS: ${{ github.action_path }}/../../scripts/deploy-guards
+      run: bash "$SCRIPTS/check-deploy-logs.sh"
+
+    - name: Run every deploy step through the log guard
+      shell: bash
+      env:
+        SCRIPTS: ${{ github.action_path }}/../../scripts/deploy-guards
+        EXTRA_DEPLOY_PATTERN: ${{ inputs.extra-deploy-pattern }}
+      run: bash "$SCRIPTS/check-guarded-steps.sh"
