@@ -20,7 +20,10 @@ name: License check (reusable)
 #
 # What it does (pnpm repositories):
 #   pnpm install --frozen-lockfile --prod --ignore-scripts   (no install scripts run)
-#   pnpm licenses list --json --prod
+#   pnpm licenses list -r --json --prod                      (every workspace package;
+#     -r only where there is a pnpm-workspace.yaml)
+#     Both with node-linker=isolated, set on the command line for this job only:
+#     with a hoisted linker pnpm 12 reports installed packages as Unknown.
 #   scripts/license-check/license_check.py sorts each package version into the
 #   policy's rows:
 #     allowed          passes
@@ -45,12 +48,17 @@ name: License check (reusable)
 # Only the owner adds an exception. On a pull request, entries that are not on
 # the base branch are flagged in a warning and in the summary.
 #
+# The listing is then compared with the production packages in pnpm-lock.yaml.
+# pnpm can drop a package from its listing; that one is read from its installed
+# manifest. If one still cannot be checked, the job fails.
+#
 # `report-only: true` reports the same findings (job summary, and warning
 # annotations instead of errors) but passes when a dependency needs owner
 # sign-off. Use it where a failing check would block merges before the owner
 # has decided the findings, for example a template that new private repos
 # start from (merge-when-green treats every failing check as blocking). Bad
-# input (a malformed exceptions file, an install that fails) still fails.
+# input (a malformed exceptions file, an install that fails, an incomplete
+# listing) still fails.
 #
 # Not yet covered: Python (uv.lock), Go (go.mod), npm (package-lock.json),
 # yarn, and pnpm lockfiles below the working directory. The job names any it
@@ -204,7 +212,7 @@ jobs:
         id: pnpm-deps
         if: ${{ steps.detect.outputs.pnpm == 'true' }}
         working-directory: ${{ inputs.working-directory }}
-        run: pnpm install --frozen-lockfile --prod --ignore-scripts
+        run: pnpm install --frozen-lockfile --prod --ignore-scripts --config.node-linker=isolated
 
       - name: List dependency licenses
         id: list
@@ -214,7 +222,12 @@ jobs:
           set -euo pipefail
           out="${RUNNER_TEMP:?}/license-check"
           mkdir -p "$out"
-          pnpm licenses list --json --prod > "$out/pnpm-licenses.json"
+          # -r lists every workspace package (pnpm 12 otherwise lists only the
+          # root). Without pnpm-workspace.yaml there is no workspace, and pnpm
+          # 10 and 11 can fail on -r there.
+          recursive=""
+          [ ! -f pnpm-workspace.yaml ] || recursive=-r
+          pnpm licenses list ${recursive:+"$recursive"} --json --prod --config.node-linker=isolated > "$out/pnpm-licenses.json"
           echo "file=$out/pnpm-licenses.json" >> "$GITHUB_OUTPUT"
 
       # On a pull request, read the base branch's exceptions file, so entries
@@ -253,6 +266,8 @@ jobs:
         run: |
           set -euo pipefail
           args=(--pnpm-json "$PNPM_JSON"
+                --lockfile pnpm-lock.yaml
+                --modules node_modules/.pnpm
                 --exceptions "${GITHUB_WORKSPACE:?}/${EXCEPTIONS_FILE}"
                 --exceptions-display "$EXCEPTIONS_FILE"
                 --not-covered "$UNCOVERED")

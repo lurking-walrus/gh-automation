@@ -5,7 +5,7 @@ Used by:
   .github/workflows/license-check.yml   (the reusable check)
   tests/license-check/run-tests.sh      (self-test)
 
-Input is the JSON that `pnpm licenses list --json --prod` prints: an object
+Input is the JSON that `pnpm licenses list -r --json --prod` prints: an object
 keyed by license, each value a list of {name, versions, license, ...}. pnpm 8's
 older shape ({name, version, ...}) and its plain-text "No licenses in packages
 found" (a project with no dependencies) are read too.
@@ -39,24 +39,35 @@ like any other package. Owner decision, 2026-12-16
 An owner-approved exception (--exceptions, a JSON file the repository keeps)
 lets a named package with that exact license pass. Only the owner adds one.
 
+With `--lockfile`, the listing is compared with the production packages in
+pnpm-lock.yaml (all workspace packages; optional packages of other platforms
+are left out, as pnpm leaves them uninstalled, and so is what only an optional
+peer brings in). With `--modules`, a package the listing drops is checked from
+its installed manifest. One that cannot be checked either way is an error even
+with `--report-only`.
+
 `--report-only` reports the same findings (summary and annotations, as
 warnings) but exits 0 when a dependency needs sign-off. Bad input still fails.
 
-  license_check.py --pnpm-json FILE [--exceptions FILE] [--base-exceptions FILE]
+  license_check.py --pnpm-json FILE [--lockfile FILE [--platform OS/CPU/LIBC]]
+                   [--modules DIR]
+                   [--exceptions FILE] [--base-exceptions FILE]
                    [--summary FILE] [--not-covered TEXT] [--label TEXT]
                    [--report-only]
 
 Exit status: 0 nothing needs sign-off (or --report-only), 1 a dependency needs
-owner sign-off, 2 bad input (unreadable pnpm output or a malformed exceptions
-file).
+owner sign-off, 2 bad input (unreadable pnpm output or lockfile, an incomplete
+listing, or a malformed exceptions file).
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime
+import glob
 import json
 import os
+import platform
 import re
 import sys
 from collections import Counter
@@ -391,6 +402,202 @@ def entry_key(entry: dict) -> str:
     return json.dumps(entry, sort_keys=True)
 
 
+# --- coverage -----------------------------------------------------------------
+#
+# The listing is compared with pnpm-lock.yaml, read here rather than through
+# pnpm, so that a listing that leaves packages out (pnpm 12 without -r lists
+# only a workspace's root package) fails instead of passing. Only the parts of
+# lockfile version 9 that name dependencies are read; anything else in the way
+# is an error, never a smaller set.
+
+LOCK_SECTIONS = ("importers", "packages", "snapshots")
+PLATFORM_KEYS = ("os", "cpu", "libc")
+SEMVER = re.compile(r"\d+\.\d+\.\d+([-+][0-9A-Za-z.+-]*)?")
+
+
+def _unquote(text: str) -> str:
+    text = text.strip()
+    if len(text) > 1 and text[0] == text[-1] and text[0] in "'\"":
+        return text[1:-1].replace("''", "'") if text[0] == "'" else text[1:-1]
+    return text
+
+
+def _pair(line: str) -> tuple[str, str]:
+    """Split a `key: value` line; the key may be quoted and may contain colons."""
+    body = line.strip()
+    match = re.match(r"""('(?:[^']|'')*'|"[^"]*"|.+?):(?:\s+(.*))?$""", body)
+    if not match:
+        raise InputError(f"pnpm-lock.yaml: cannot read the line {body!r}")
+    return _unquote(match[1]), (match[2] or "").strip()
+
+
+def read_lockfile(path: str) -> tuple[list[dict], dict, dict]:
+    """(importers, packages, snapshots) from every document of the lockfile."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+    except OSError as exc:
+        raise InputError(f"cannot read {path}: {exc}") from exc
+    importers: list[dict] = []  # {"path", "deps": [(name, ref, optional)]}
+    packages: dict[str, dict] = {}
+    snapshots: dict[str, list] = {}
+    versions = 0
+    section = entry = group = dep = None
+    for line in lines:
+        text = line.strip()
+        if not text or text.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if line == "---":
+            section = None
+        elif indent == 0:
+            key, value = _pair(line)
+            section = key if key in LOCK_SECTIONS else None
+            if key == "lockfileVersion":
+                if _unquote(value).split(".")[0] != "9":
+                    raise InputError(f"{path}: lockfileVersion {value} is not supported (9 is)")
+                versions += 1
+        elif section is None:
+            continue
+        elif text.startswith("? "):
+            raise InputError(f"{path}: cannot read the complex key {text!r}")
+        elif indent == 2:
+            key, value = _pair(line)
+            if value not in ("", "{}"):
+                raise InputError(f"{path}: cannot read the entry {text!r}")
+            group = dep = None
+            if section == "importers":
+                entry = {"path": key, "deps": []}
+                importers.append(entry)
+            elif section == "packages":
+                entry = packages.setdefault(key, {})
+            else:
+                entry = snapshots.setdefault(key, [])
+        elif indent == 4:
+            key, value = _pair(line)
+            group, dep = key, None
+            if section == "packages" and key in PLATFORM_KEYS:
+                entry[key] = [_unquote(v) for v in value.strip("[]").split(",") if v.strip()]
+        elif section == "packages":
+            if group in PLATFORM_KEYS and text.startswith("- "):
+                entry[group].append(_unquote(text[2:]))
+            elif group == "peerDependenciesMeta" and indent == 6:
+                dep = _pair(line)[0]
+            elif group == "peerDependenciesMeta" and _pair(line) == ("optional", "true"):
+                entry.setdefault("optional_peers", set()).add(dep)
+        elif group not in ("dependencies", "optionalDependencies"):
+            continue
+        elif indent == 6:
+            key, value = _pair(line)
+            if section == "snapshots":
+                entry.append((key, _unquote(value), group == "optionalDependencies"))
+            else:
+                dep = key
+        elif indent == 8 and section == "importers":
+            key, value = _pair(line)
+            if key == "version":
+                entry["deps"].append((dep, _unquote(value), group == "optionalDependencies"))
+    if not versions or not importers:
+        raise InputError(f"{path} is not a pnpm lockfile (no lockfileVersion or importers)")
+    return importers, packages, snapshots
+
+
+def runner_platform() -> str:
+    machine = platform.machine().lower()
+    cpu = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "armv7l": "arm"}.get(machine, machine)
+    osname = "linux" if sys.platform.startswith("linux") else sys.platform
+    libc = ""
+    if osname == "linux":
+        libc = "glibc" if platform.libc_ver()[0] == "glibc" else "musl"
+    return f"{osname}/{cpu}/{libc}"
+
+
+def installable(meta: dict, target: str) -> bool:
+    """pnpm's os/cpu/libc rule, for the platform the job installed on."""
+    for key, current in zip(PLATFORM_KEYS, target.split("/")):
+        wanted = meta.get(key) or []
+        if not wanted or not current or wanted == ["any"]:
+            continue
+        if f"!{current}" in wanted:
+            return False
+        if current not in wanted and not all(w.startswith("!") for w in wanted):
+            return False
+    return True
+
+
+def production_packages(path: str, target: str) -> set[tuple[str, str | None]]:
+    """(name, version) of every production package the install should have put
+    on this platform. A version of None means match by name (local, git and
+    tarball dependencies, whose listed version is not in the lockfile key)."""
+    importers, packages, snapshots = read_lockfile(path)
+    own = {i["path"] for i in importers}
+    queue = [d for i in importers for d in i["deps"]]
+    seen: set[str] = set()
+    wanted: set[tuple[str, str | None]] = set()
+    while queue:
+        name, ref, optional = queue.pop()
+        # link: is a directory of this repository; runtime: is Node.js itself.
+        if ref.startswith(("link:", "runtime:")):
+            continue
+        key = ref if ref in snapshots else f"{name}@{ref}"  # ref is a key for an alias
+        if key not in snapshots:
+            raise InputError(f"{path}: {name}@{ref} has no entry under snapshots")
+        base = key.split("(", 1)[0]
+        if optional and not installable(packages.get(base, {}), target):
+            continue  # pnpm leaves it, and what only it needs, uninstalled
+        if key in seen:
+            continue
+        seen.add(key)
+        # An optional peer does not make something a production package: pnpm
+        # records one that only a devDependency provides, and --prod skips it.
+        peers = packages.get(base, {}).get("optional_peers", ())
+        queue.extend(d for d in snapshots[key] if d[0] not in peers)
+        at = base.index("@", 1)
+        real, spec = base[:at], base[at + 1 :]
+        if spec.startswith("runtime:") or (spec.startswith("file:") and spec[5:] in own):
+            continue  # Node.js, or a workspace package of the repository's own
+        wanted.add((real, spec.split("+")[0] if SEMVER.fullmatch(spec) else None))
+    return wanted
+
+
+def not_listed(wanted: set, deps: list[Dep]) -> list[tuple[str, str | None]]:
+    names = {d.name for d in deps}
+    exact = {(d.name, (d.version or "").split("+")[0]) for d in deps}
+    return sorted(
+        (
+            (name, version)
+            for name, version in wanted
+            if (name not in names if version is None else (name, version) not in exact)
+        ),
+        key=lambda p: (p[0], p[1] or ""),
+    )
+
+
+def installed(modules: str, name: str, version: str | None) -> list[Dep]:
+    """Read a package the listing dropped from its manifest in pnpm's isolated
+    store (node_modules/.pnpm). Empty when there is no readable manifest."""
+    stem = f"{name.replace('/', '+')}@{version or ''}"
+    found: set[Dep] = set()
+    for folder in glob.glob(os.path.join(glob.escape(modules), glob.escape(stem) + "*")):
+        try:
+            with open(os.path.join(folder, "node_modules", name, "package.json"), encoding="utf-8") as fh:
+                manifest = json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(manifest, dict) or manifest.get("name") != name:
+            continue
+        actual = manifest.get("version")
+        if version is not None and str(actual).split("+")[0] != version:
+            continue
+        license_ = manifest.get("license")
+        if isinstance(license_, dict):
+            license_ = license_.get("type")
+        if not isinstance(license_, str) or not license_.strip():
+            license_ = "Unknown"
+        found.add(Dep(name, actual if isinstance(actual, str) else None, license_))
+    return sorted(found)
+
+
 # --- output ------------------------------------------------------------------
 
 
@@ -415,6 +622,18 @@ def label(dep: Dep) -> str:
 def run(args: argparse.Namespace) -> int:
     deps = load_pnpm(args.pnpm_json)
     exceptions = load_exceptions(args.exceptions)
+    wanted = missing = None
+    if args.lockfile:
+        wanted = production_packages(args.lockfile, args.platform or runner_platform())
+        missing = []
+        for name, version in not_listed(wanted, deps):
+            found = installed(args.modules, name, version) if args.modules else []
+            if not found:
+                missing.append(f"{name}@{version}" if version else name)
+                continue
+            deps = deps + found
+            for dep in found:
+                print(one_line(f"manifest {label(dep)}  {dep.license}  (not in pnpm's listing; read from the install)"))
 
     new_exceptions: list[dict] = []
     if args.base_exceptions is not None:
@@ -484,6 +703,16 @@ def run(args: argparse.Namespace) -> int:
     )
     if failing and args.report_only:
         print("Report-only: not failing the check for these.")
+    incomplete = ""
+    if missing:
+        shown = ", ".join(missing[:20]) + (f" and {len(missing) - 20} more" if len(missing) > 20 else "")
+        incomplete = (
+            f"{len(missing)} of {len(wanted)} production packages in the lockfile are missing from "
+            f"the license listing, so they were not checked: {shown}"
+        )
+        print("::error title=License check incomplete::" + gh_escape(incomplete))
+    elif wanted is not None:
+        print(f"Coverage: all {len(wanted)} production packages in the lockfile are in the listing.")
 
     if args.summary:
         with open(args.summary, "a", encoding="utf-8") as fh:
@@ -492,6 +721,11 @@ def run(args: argparse.Namespace) -> int:
                     args.label, deps, allowed, review, failing, excepted, unused, new_exceptions, args
                 )
             )
+            if incomplete:
+                fh.write(f"\n### Incomplete: the check fails\n\n{md(incomplete)}\n")
+    # An incomplete listing is bad input: report-only does not pass it.
+    if incomplete:
+        return 2
     return 1 if failing and not args.report_only else 0
 
 
@@ -600,7 +834,16 @@ def render_summary(title, deps, allowed, review, failing, excepted, unused, new_
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    parser.add_argument("--pnpm-json", required=True, help="output of `pnpm licenses list --json --prod`")
+    parser.add_argument("--pnpm-json", required=True, help="output of `pnpm licenses list -r --json --prod`")
+    parser.add_argument(
+        "--lockfile",
+        help="pnpm-lock.yaml; fail if the listing leaves out any of its production packages",
+    )
+    parser.add_argument(
+        "--modules",
+        help="node_modules/.pnpm of an isolated install: check packages the listing drops from their manifests",
+    )
+    parser.add_argument("--platform", help="os/cpu/libc the install ran on (default: this machine's)")
     parser.add_argument("--exceptions", help="owner-approved exceptions JSON (missing file = none)")
     parser.add_argument("--exceptions-display", help="how to name the exceptions file in the summary")
     parser.add_argument(

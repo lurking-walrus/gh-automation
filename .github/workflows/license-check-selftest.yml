@@ -57,3 +57,11 @@ jobs:
         env:
           REQUIRE_ALL: "1"
         run: tests/license-check/run-tests.sh
+      # pnpm 12 lists a workspace differently from pnpm 10, so run both.
+      - name: Run license check tests with pnpm 12
+        env:
+          REQUIRE_ALL: "1"
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/pnpm12" pnpm@12 --no-audit --no-fund --ignore-scripts --loglevel=error
+          PATH="$RUNNER_TEMP/pnpm12/node_modules/.bin:$PATH" tests/license-check/run-tests.sh

@@ -9,7 +9,9 @@
 # step id) against a fixture pnpm project whose dependencies are local
 # directories, so no registry is needed: a GPL and an unlicensed transitive
 # dependency must fail, a dev-only AGPL one must not count, and an exceptions
-# file must clear them. Last, it checks the workflow's wiring. Testing the
+# file must clear them. A fixture workspace (also with a hoisted linker) must
+# have every package's dependencies checked, and a listing that leaves a
+# lockfile package out must fail. Last, it checks the workflow's wiring. Testing the
 # shipped files, not a copy, is the point.
 #
 #   tests/license-check/run-tests.sh
@@ -266,6 +268,237 @@ lc 1 "a hostile package name" --pnpm-json "$j"
 if grep -qE '^::(set-env|add-mask)' "$work/out.log"; then bad "...cannot start a workflow command line" "$work/out.log"; else ok "...cannot start a workflow command line"; fi
 has "...is escaped in the annotation" "$work/out.log" "evil%0A::set-env"
 
+echo "== the listing is complete =="
+# lockfile <body>: writes a lockfileVersion 9 pnpm-lock.yaml to $lock.
+lock="$work/pnpm-lock.yaml"
+lockfile() { printf "lockfileVersion: '9.0'\n%s\n" "$1" >"$lock"; }
+cov() { # cov <expect rc> <name> [extra args]: checks $j against $lock on linux/x64/glibc
+  local want="$1" name="$2"; shift 2
+  lc "$want" "$name" --pnpm-json "$j" --lockfile "$lock" --platform linux/x64/glibc "$@"
+}
+
+lockfile "$(cat <<'YAML'
+importers:
+
+  .:
+    dependencies:
+      root-dep:
+        specifier: ^1.0.0
+        version: 1.0.0
+    devDependencies:
+      dev-only:
+        specifier: ^1.0.0
+        version: 1.0.0
+
+  packages/web:
+    dependencies:
+      '@scope/peered':
+        specifier: ^2.0.0
+        version: 2.0.0(root-dep@1.0.0)
+      alias:
+        specifier: npm:real-name@^3.0.0
+        version: real-name@3.0.0
+      lib:
+        specifier: workspace:*
+        version: link:../lib
+      injected:
+        specifier: workspace:*
+        version: file:packages/lib
+    optionalDependencies:
+      mac-only:
+        specifier: ^1.0.0
+        version: 1.0.0
+
+  packages/lib:
+    dependencies:
+      twice:
+        specifier: ^1.0.0
+        version: 1.0.0
+
+packages:
+
+  '@scope/peered@2.0.0':
+    resolution: {integrity: x}
+
+  mac-only@1.0.0:
+    resolution: {integrity: x}
+    os: [darwin]
+
+  linux-musl@1.0.0:
+    resolution: {integrity: x}
+    os: [linux]
+    libc: [musl]
+
+  linux-gnu@1.0.0:
+    resolution: {integrity: x}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  not-windows@1.0.0:
+    resolution: {integrity: x}
+    os: ['!win32']
+
+snapshots:
+
+  '@scope/peered@2.0.0(root-dep@1.0.0)':
+    dependencies:
+      root-dep: 1.0.0
+      twice: 2.0.0
+    optionalDependencies:
+      linux-musl: 1.0.0
+      linux-gnu: 1.0.0
+      not-windows: 1.0.0
+
+  dev-only@1.0.0: {}
+
+  injected@file:packages/lib:
+    dependencies:
+      twice: 1.0.0
+
+  linux-gnu@1.0.0:
+    optional: true
+
+  linux-musl@1.0.0:
+    dependencies:
+      under-musl: 1.0.0
+    optional: true
+
+  mac-only@1.0.0:
+    optional: true
+
+  not-windows@1.0.0:
+    optional: true
+
+  real-name@3.0.0: {}
+
+  root-dep@1.0.0: {}
+
+  twice@1.0.0: {}
+
+  twice@2.0.0: {}
+
+  under-musl@1.0.0:
+    optional: true
+YAML
+)"
+all=("MIT|root-dep@1.0.0" "MIT|@scope/peered@2.0.0" "MIT|real-name@3.0.0" "MIT|twice@1.0.0" "MIT|twice@2.0.0"
+  "MIT|linux-gnu@1.0.0" "MIT|not-windows@1.0.0")
+pnpm_json "$j" "${all[@]}"
+cov 0 "every production package for this platform is listed: pass"
+has "...and says how many it compared" "$work/out.log" "all 7 production packages"
+# without <name@version>: the listing above with that one left out
+without() { local keep=() s; for s in "${all[@]}"; do [ "$s" = "MIT|$1" ] || keep+=("$s"); done; pnpm_json "$j" "${keep[@]}"; }
+for p in root-dep@1.0.0 @scope/peered@2.0.0 real-name@3.0.0 twice@1.0.0 linux-gnu@1.0.0 not-windows@1.0.0; do
+  without "$p"
+  cov 2 "a listing without $p is incomplete"
+  has "...and names it" "$work/out.log" "$p"
+done
+without twice@2.0.0
+cov 2 "incomplete fails in report-only too" --report-only
+has "...as an error" "$work/out.log" "::error title=License check incomplete::"
+has "...and the summary says so" "$work/summary.md" "Incomplete"
+printf 'No licenses in packages found\n' >"$j"
+cov 2 "an empty listing for a project with dependencies is incomplete"
+
+lockfile "$(printf "importers:\n\n  .:\n    dependencies:\n      local:\n        specifier: file:vendor/local\n        version: file:vendor/local\n\npackages:\n\n  local@file:vendor/local:\n    resolution: {directory: vendor/local, type: directory}\n\nsnapshots:\n\n  local@file:vendor/local: {}")"
+pnpm_json "$j" "MIT|local@file:vendor/local"
+cov 0 "a local dependency is matched by name (pnpm 12 reports its path as the version)"
+
+printf -- "---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    configDependencies: {}\n    packageManagerDependencies:\n      pnpm:\n        specifier: 12.0.0\n        version: 12.0.0\n\nsnapshots:\n\n  pnpm@12.0.0: {}\n\n---\nlockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      a:\n        specifier: 1.0.0\n        version: 1.0.0\n\nsnapshots:\n\n  a@1.0.0: {}\n" >"$lock"
+pnpm_json "$j" "MIT|a@1.0.0"
+cov 0 "the package manager's own lockfile document is not a dependency"
+pnpm_json "$j" "MIT|b@1.0.0"
+cov 2 "...and the project's document is still compared"
+
+pnpm_json "$j" "MIT|a@1.0.0"
+printf "lockfileVersion: '6.0'\n" >"$lock"
+cov 2 "a lockfile version it cannot read is not a pass"
+lockfile "$(printf "importers:\n\n  .:\n    dependencies:\n      a:\n        specifier: 1.0.0\n        version: 1.0.0")"
+cov 2 "a dependency with no snapshot is not a pass"
+printf 'not a lockfile\n' >"$lock"
+cov 2 "a file that is not a lockfile is not a pass"
+rm "$lock"
+cov 2 "a missing lockfile is not a pass"
+
+echo "== optional peers =="
+lockfile "$(cat <<'YAML'
+importers:
+
+  .:
+    dependencies:
+      host:
+        specifier: 1.0.0
+        version: 1.0.0(tool@1.0.0)
+      uses-shared:
+        specifier: 1.0.0
+        version: 1.0.0
+    devDependencies:
+      tool:
+        specifier: 1.0.0
+        version: 1.0.0
+
+packages:
+
+  host@1.0.0:
+    resolution: {integrity: x}
+    peerDependencies:
+      shared: '*'
+      tool: '*'
+    peerDependenciesMeta:
+      shared:
+        optional: true
+      tool:
+        optional: true
+
+snapshots:
+
+  host@1.0.0(tool@1.0.0):
+    optionalDependencies:
+      shared: 1.0.0
+      tool: 1.0.0
+
+  shared@1.0.0: {}
+
+  tool@1.0.0:
+    dependencies:
+      under-tool: 1.0.0
+
+  under-tool@1.0.0: {}
+
+  uses-shared@1.0.0:
+    dependencies:
+      shared: 1.0.0
+YAML
+)"
+pnpm_json "$j" "MIT|host@1.0.0" "MIT|uses-shared@1.0.0" "MIT|shared@1.0.0"
+cov 0 "a development tool that is only an optional peer is not a production package"
+pnpm_json "$j" "MIT|host@1.0.0" "MIT|uses-shared@1.0.0"
+cov 2 "an optional peer that is also a real dependency is still expected"
+has "...and named" "$work/out.log" "shared@1.0.0"
+
+echo "== packages the listing drops =="
+# pnpm can leave one of two versions of a package out of its listing (seen with
+# an npm: alias of the same package). The installed manifest is read instead.
+lockfile "$(printf "importers:\n\n  .:\n    dependencies:\n      '@s/a':\n        specifier: 2.0.0\n        version: 2.0.0\n      old:\n        specifier: npm:@s/a@1.0.0\n        version: '@s/a@1.0.0'\n\nsnapshots:\n\n  '@s/a@1.0.0': {}\n\n  '@s/a@2.0.0': {}")"
+store="$work/store"
+manifest() { # manifest <version> <json>
+  local d="$store/@s+a@$1/node_modules/@s/a"; mkdir -p "$d"; printf '%s\n' "$2" >"$d/package.json"
+}
+pnpm_json "$j" "MIT|@s/a@1.0.0"
+manifest 2.0.0 '{"name":"@s/a","version":"2.0.0","license":"GPL-3.0-only"}'
+cov 1 "a dropped package is checked from its installed manifest" --modules "$store"
+has "...and judged by the table" "$work/out.log" "@s/a@2.0.0 is licensed GPL-3.0-only"
+manifest 2.0.0 '{"name":"@s/a","version":"2.0.0","license":"MIT"}'
+cov 0 "...and passes when it is allowed" --modules "$store"
+has "...counted" "$work/summary.md" "Checked 2 package versions"
+manifest 2.0.0 '{"name":"@s/a","version":"2.0.0"}'
+cov 1 "a dropped package with no license is unknown" --modules "$store"
+manifest 2.0.0 '{"name":"@s/a","version":"9.9.9","license":"MIT"}'
+cov 2 "a manifest for another version does not stand in" --modules "$store"
+manifest 2.0.0 'not json'
+cov 2 "an unreadable manifest does not stand in" --modules "$store"
+
 echo "== workflow steps against a fixture pnpm project =="
 if need pnpm; then
   run_steps() { # run_steps <dir> <exceptions file, relative to dir> [report-only]: detect, install, list, classify
@@ -296,7 +529,7 @@ if need pnpm; then
   has "fixture: names the transitive dependency with no license" "$work/steps.log" "nolicense-dep is licensed Unknown"
   hasnt "fixture: a dev-only AGPL dependency is not checked (--prod)" "$work/steps.log" "devonly"
   has "fixture: the dual-licensed dependency is allowed via its BSD option" "$work/summary.md" "| Allowed | 2 | pass |"
-  has "fixture: the MPL dependency is listed for review" "$work/summary.md" "| mpl-dep | - | MPL-2.0 |"
+  has "fixture: the MPL dependency is listed for review" "$work/summary.md" "| mpl-dep |"
 
   if run_steps "$d" .github/license-exceptions.json true; then ok "fixture: report-only passes the same project"
   else bad "fixture: report-only passes the same project" "$work/steps.log"; fi
@@ -321,6 +554,64 @@ JSON
   (cd "$d" && git init --quiet && git add -A >/dev/null 2>&1 || true)
   run_steps "$d" .github/license-exceptions.json || true
   has "fixture: a lockfile the job cannot read yet is named as not covered" "$work/summary.md" "not yet covered): tools/cli/go.mod"
+  has "fixture: single package: the listing is compared with the lockfile" "$work/steps.log" "production packages"
+
+  echo "== workflow steps against a fixture pnpm workspace =="
+  check_workspace() { # check_workspace <label> <dir>
+    local label="$1" d="$2"
+    if run_steps "$d" .github/license-exceptions.json; then bad "$label: a GPL dependency of a package fails" "$work/steps.log"
+    elif grep -q "FAILED-STEP" "$work/steps.log"; then bad "$label: failed before the license check" "$work/steps.log"
+    else ok "$label: a GPL dependency of a package fails"; fi
+    has "$label: names it" "$work/steps.log" "is licensed GPL-3.0-only"
+    has "$label: every package's dependencies are checked" "$work/summary.md" "Checked 4 package versions"
+    hasnt "$label: a package's dev dependency is not" "$work/steps.log" "devonly"
+    has "$label: the listing is complete, without the other platform's optional package" "$work/steps.log" "all 4 production packages"
+  }
+  check_workspace "workspace" "$(fresh pnpm-workspace)"
+
+  d="$(fresh pnpm-workspace)"
+  printf 'nodeLinker: hoisted\n' >>"$d/pnpm-workspace.yaml"
+  printf 'node-linker=hoisted\n' >"$d/.npmrc"
+  cp -R "$d" "$d.before"
+  check_workspace "hoisted linker" "$d"
+  has "hoisted linker: the job's own install is isolated" "$d/node_modules/.modules.yaml" "isolated"
+  if diff -r -x node_modules "$d.before" "$d" >"$work/diff.log" 2>&1; then ok "hoisted linker: the caller's files are unchanged"
+  else bad "hoisted linker: the caller's files are unchanged" "$work/diff.log"; fi
+
+  echo "== an incomplete listing from pnpm =="
+  # A pnpm that drops one package from the listing: the job must not pass.
+  real_pnpm="$(command -v pnpm)"
+  mkdir -p "$work/shim"
+  cat >"$work/shim/pnpm" <<SHIM
+#!/usr/bin/env bash
+if [ "\$1" = licenses ]; then
+  "$real_pnpm" "\$@" | python3 -c 'import json,sys; d=json.load(sys.stdin); d.pop("GPL-3.0-only", None); json.dump(d, sys.stdout)'
+else
+  exec "$real_pnpm" "\$@"
+fi
+SHIM
+  chmod +x "$work/shim/pnpm"
+  d="$(fresh pnpm-workspace)"
+  rc=0; (PATH="$work/shim:$PATH" run_steps "$d" .github/license-exceptions.json) || rc=$?
+  if [ "$rc" -eq 1 ]; then ok "dropped from the listing: still checked and still fails"
+  else bad "dropped from the listing: still checked and still fails (exit $rc, want 1)" "$work/steps.log"; fi
+  has "dropped from the listing: judged by its manifest" "$work/steps.log" "gpl-dep@1.0.0 is licensed GPL-3.0-only"
+
+  # The same, with the installed copy gone too: nothing to check it from.
+  cat >"$work/shim/pnpm" <<SHIM
+#!/usr/bin/env bash
+if [ "\$1" = licenses ]; then
+  "$real_pnpm" "\$@" | python3 -c 'import json,sys; d=json.load(sys.stdin); d.pop("GPL-3.0-only", None); json.dump(d, sys.stdout)'
+  rm -rf node_modules/.pnpm/gpl-dep@*
+else
+  exec "$real_pnpm" "\$@"
+fi
+SHIM
+  d="$(fresh pnpm-workspace)"
+  rc=0; (PATH="$work/shim:$PATH" run_steps "$d" .github/license-exceptions.json true) || rc=$?
+  if [ "$rc" -eq 2 ]; then ok "incomplete listing: fails, even in report-only"
+  else bad "incomplete listing: fails, even in report-only (exit $rc, want 2)" "$work/steps.log"; fi
+  has "incomplete listing: names what was not checked" "$work/steps.log" "gpl-dep"
 fi
 
 echo "== detect without a pnpm lockfile =="
@@ -362,6 +653,12 @@ steps = {s.get("id"): s for s in job["steps"] if s.get("id")}
 need("--ignore-scripts" in steps["pnpm-deps"]["run"], "install must not run dependency scripts")
 need("--frozen-lockfile" in steps["pnpm-deps"]["run"], "install must use the lockfile as is")
 need("--prod" in steps["pnpm-deps"]["run"] and "--prod" in steps["list"]["run"], "production dependencies only")
+for step in ("pnpm-deps", "list"):
+    need("--config.node-linker=isolated" in steps[step]["run"], f"{step} must use the isolated linker")
+need("recursive=-r" in steps["list"]["run"] and 'licenses list ${recursive:+"$recursive"}' in steps["list"]["run"],
+     "every workspace package must be listed")
+need("--modules node_modules/.pnpm" in steps["classify"]["run"], "dropped packages must be read from the install")
+need("--lockfile pnpm-lock.yaml" in steps["classify"]["run"], "the listing must be compared with the lockfile")
 need('python3 -I "$LICENSE_CHECK"' in steps["classify"]["run"], "classify must run the fetched script isolated (python3 -I)")
 need("license-check\\.yml@" in steps["tooling"]["run"], "tooling ref must be read from the license-check.yml pin")
 need("continue-on-error" not in steps["classify"], "a failing license must fail the job")
