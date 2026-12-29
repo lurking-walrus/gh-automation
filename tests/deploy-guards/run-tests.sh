@@ -156,6 +156,7 @@ migration fail "DO \$\$ BEGIN EXECUTE 'ALTER TABLE t DROP \"b\"'; END \$\$;" fal
 migration fail 'DO $body$ BEGIN ALTER TABLE t DROP b; END $body$;' false
 migration pass $'DO $$ BEGIN\n  -- DROP TABLE t\n  NULL;\nEND $$;' false
 migration pass "INSERT INTO t VALUES ('it''s \"quoted', \$1);" false
+migration fail "SELECT 'a \" DROP TABLE t \"';" false
 # What cannot be read is refused.
 migration fail "SELECT 'open;" false
 migration fail 'SELECT "open;' false

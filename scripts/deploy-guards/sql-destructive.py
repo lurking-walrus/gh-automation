@@ -196,8 +196,11 @@ def scan(tokens, depth=0):
             if kind == "b":
                 found |= scan(tokenize(value), depth + 1)
             elif kind == "s":
-                for inner in statements(loose_tokens(value)):
-                    found |= findings(inner)
+                # Read twice: with quoted names whole, and with the quote marks
+                # ignored so that a stray pair cannot swallow a statement.
+                for text in (value, value.replace('"', " ").replace("`", " ")):
+                    for inner in statements(loose_tokens(text)):
+                        found |= findings(inner)
             elif kind == "p":
                 open_parens += {"(": 1, ")": -1}.get(value, 0)
                 if open_parens < 0:
