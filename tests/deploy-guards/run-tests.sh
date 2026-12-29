@@ -54,6 +54,38 @@ logs 'set -x' fail
 logs 'printenv' fail
 logs 'set -x # deploy-log-ok: fixture' pass
 
+# The Lambda rule wants a --query that leaves the environment out, or stdout sent away.
+lambda='aws lambda update-function-configuration --function-name f' # deploy-log-ok: fixture
+logs "$lambda --output text" fail # deploy-log-ok: fixture
+logs "$lambda --query Environment" fail # deploy-log-ok: fixture
+logs "$lambda --query 'Environment.Variables' --output text" fail # deploy-log-ok: fixture
+logs "$lambda --query @" fail # deploy-log-ok: fixture
+logs "$lambda --query '*'" fail # deploy-log-ok: fixture
+logs "$lambda --query \"\$QUERY\"" fail # deploy-log-ok: fixture
+logs "$lambda --query FunctionArn --query Environment" fail # deploy-log-ok: fixture
+logs "$lambda 2>/dev/null" fail # deploy-log-ok: fixture
+logs "$lambda --query LastUpdateStatus --output text" pass
+logs "$lambda --query '{arn: FunctionArn, layers: Layers[*].Arn}'" pass # deploy-log-ok: fixture
+logs "$lambda >/dev/null" pass # deploy-log-ok: fixture
+logs "$lambda > /dev/null 2>&1" pass # deploy-log-ok: fixture
+logs "$lambda &>/dev/null" pass # deploy-log-ok: fixture
+logs "Q='{arn: FunctionArn}'"$'\n'"$lambda --query \"\$Q\"" pass # deploy-log-ok: fixture
+logs "Q='Environment'"$'\n'"$lambda --query \"\$Q\"" fail # deploy-log-ok: fixture
+logs "Q='FunctionArn'"$'\n'"[ -z \"\$X\" ] || Q=\$X"$'\n'"$lambda --query \"\$Q\"" fail # deploy-log-ok: fixture
+logs 'aws lambda create-function --function-name f --output text' fail # deploy-log-ok: fixture
+
+# at <pass|fail> <path> <content>: the same checks on a file anywhere.
+at() { new_repo; mkdir -p "$(dirname "$work/app/$2")"; printf '%s\n' "$3" >"$work/app/$2"; git -C "$work/app" add -A; expect "$1" "check-deploy-logs $1: $2: $3" in_app bash "$scripts/check-deploy-logs.sh"; }
+call='aws lambda update-function-configuration --function-name f' # deploy-log-ok: fixture
+for path in Makefile ops/Makefile deploy.mk .github/actions/deploy/action.yml .github/scripts/deploy .github/NOTES.md scripts/deploy.mjs scripts/release.test.sh; do
+  at fail "$path" "	$call"
+done
+at pass Makefile "# $call"
+at pass scripts/deploy.mjs "// $call"
+at fail scripts/deploy.sh "*) $call ;;"
+at fail .github/actions/deploy/action.yml '      run: set -x'
+at pass .github/NOTES.md 'Never run printenv or set -x in a workflow.' # deploy-log-ok: fixture
+
 # step <pass|fail> <run line> [extra pattern]
 step() {
   new_repo
@@ -83,6 +115,7 @@ migration() {
   git -C "$work/app" checkout --quiet -b change
   mkdir "$work/app/drizzle"
   printf '%s\n' "$2" >"$work/app/drizzle/0001_change.sql"
+  [ -z "${MIGRATION_NAME:-}" ] || mv "$work/app/drizzle/0001_change.sql" "$work/app/drizzle/$MIGRATION_NAME"
   git -C "$work/app" add -A
   git -C "$work/app" -c user.name=t -c user.email=t@example.com commit --quiet -m change
   expect "$1" "migrations $1: $2 (labelled: $3)" in_app env BASE_REF=main ALLOWED="$3" MIGRATIONS='drizzle/*.sql' bash "$scripts/check-migrations.sh"
@@ -91,6 +124,53 @@ migration pass 'CREATE TABLE t (id int);' false
 migration fail 'DROP TABLE t;' false
 migration fail 'ALTER TABLE t ALTER COLUMN id SET DATA TYPE text;' false
 migration pass 'DROP TABLE t;' true
+
+# Comments hide their own text and nothing else.
+migration pass '-- DROP TABLE t' false
+migration pass '/* DROP TABLE t; /* nested */ TRUNCATE t; */ SELECT 1;' false
+migration pass $'CREATE TABLE t (id int); -- it\'s safe to DROP TABLE later\n--> statement-breakpoint' false
+migration fail "SELECT '--'; DROP TABLE t;" false
+migration fail "SELECT '/*'; DROP TABLE t; SELECT '*/';" false
+migration fail 'SELECT 1 AS "--"; DROP TABLE t;' false
+migration fail 'SELECT 1 AS "/*"; DROP TABLE t; SELECT 2 AS "*/";' false
+migration fail "SELECT E'it\\'s --'; DROP TABLE t;" false
+migration fail $'DROP\n-- why\nTABLE t;' false
+migration fail 'DROP/* why */TABLE t;' false
+migration fail $'ALTER TABLE t\n  ALTER COLUMN\n  "b c"\n  TYPE int;' false
+migration fail 'ALTER TABLE t ALTER COLUMN "b c" SET DATA TYPE int;' false
+migration fail 'ALTER TABLE t ALTER b TYPE int;' false
+migration fail 'ALTER TABLE t ALTER COLUMN id TYPE bigint;' false
+# DROP without the COLUMN keyword.
+migration fail 'ALTER TABLE t DROP "b";' false
+migration fail 'ALTER TABLE t DROP b;' false
+migration fail 'ALTER TABLE IF EXISTS ONLY public."my table" DROP IF EXISTS "my column" CASCADE;' false
+migration fail $'ALTER TABLE t\n  ADD COLUMN c numeric(10, 2),\n  DROP b;' false
+migration fail 'ALTER TABLE t DROP identity;' false
+migration pass 'ALTER TABLE t DROP CONSTRAINT "t_b_fk";' false
+migration pass 'ALTER TABLE t ALTER COLUMN b DROP DEFAULT, ALTER COLUMN c DROP NOT NULL, ALTER d DROP IDENTITY IF EXISTS;' false
+migration pass 'ALTER TABLE "t" ADD CONSTRAINT "f" FOREIGN KEY ("a") REFERENCES "public"."u"("id") ON DELETE cascade ON UPDATE no action;' false
+migration pass 'DROP INDEX "i"; ALTER TYPE mood ADD VALUE '"'"'ok'"'"';' false
+# SQL that runs from inside a string or a dollar-quoted body.
+migration fail "DO \$\$ BEGIN EXECUTE 'DROP TABLE t'; END \$\$;" false
+migration fail "DO \$\$ BEGIN EXECUTE 'ALTER TABLE t DROP \"b\"'; END \$\$;" false
+migration fail 'DO $body$ BEGIN ALTER TABLE t DROP b; END $body$;' false
+migration pass $'DO $$ BEGIN\n  -- DROP TABLE t\n  NULL;\nEND $$;' false
+migration pass "INSERT INTO t VALUES ('it''s \"quoted', \$1);" false
+# What cannot be read is refused.
+migration fail "SELECT 'open;" false
+migration fail 'SELECT "open;' false
+migration fail 'SELECT 1; /* open' false
+migration fail 'DO $$ BEGIN NULL;' false
+migration fail 'SELECT (1;' false
+migration fail 'SELECT 1);' false
+migration pass "SELECT 'open;" true
+printf 'SELECT 1;\0\n' >"$work/nul.sql"
+expect fail "the scanner refuses a file that is not text" python3 -I "$scripts/sql-destructive.py" "$work/nul.sql"
+printf 'SELECT \377;\n' >"$work/latin.sql"
+expect fail "the scanner refuses a file that is not UTF-8" python3 -I "$scripts/sql-destructive.py" "$work/latin.sql"
+expect fail "the scanner refuses a missing file" python3 -I "$scripts/sql-destructive.py" "$work/none.sql"
+
+MIGRATION_NAME='0001_cafÃ© change.sql' migration fail 'DROP TABLE t;' false
 
 # --- the workflow's own fetch step -------------------------------------------
 wf="$repo/.github/workflows/deploy-guards.yml"
