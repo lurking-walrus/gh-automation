@@ -44,7 +44,10 @@ pnpm-lock.yaml (all workspace packages; optional packages of other platforms
 are left out, as pnpm leaves them uninstalled, and so is what only an optional
 peer brings in). With `--modules`, a package the listing drops is checked from
 its installed manifest. One that cannot be checked either way is an error even
-with `--report-only`.
+with `--report-only`. `--modules` also compares every package the install put
+there with the listing, which covers what the lockfile comparison leaves out:
+one the listing lacks is checked from its manifest, and one with no readable
+manifest, or an empty store, is an error.
 
 `--report-only` reports the same findings (summary and annotations, as
 warnings) but exits 0 when a dependency needs sign-off. Bad input still fails.
@@ -525,6 +528,21 @@ def installable(meta: dict, target: str) -> bool:
     return True
 
 
+def workspace_copies(path: str) -> set[str]:
+    """Names of the repository's own workspace packages that other ones take as
+    a copy (file:) rather than a link."""
+    importers, _packages, snapshots = read_lockfile(path)
+    own = {i["path"] for i in importers}
+    copies = set()
+    for key in snapshots:
+        base = key.split("(", 1)[0]
+        at = base.index("@", 1)
+        spec = base[at + 1 :]
+        if spec.startswith("file:") and spec[5:] in own:
+            copies.add(base[:at])
+    return copies
+
+
 def production_packages(path: str, target: str) -> set[tuple[str, str | None]]:
     """(name, version) of every production package the install should have put
     on this platform. A version of None means match by name (local, git and
@@ -573,29 +591,85 @@ def not_listed(wanted: set, deps: list[Dep]) -> list[tuple[str, str | None]]:
     )
 
 
+def manifest_dep(folder: str, name: str | None = None) -> Dep | None:
+    """The package whose package.json is in folder, or None when there is no
+    readable manifest (or it is not the package named)."""
+    try:
+        with open(os.path.join(folder, "package.json"), encoding="utf-8") as fh:
+            manifest = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("name"), str):
+        return None
+    if name is not None and manifest["name"] != name:
+        return None
+    version = manifest.get("version")
+    license_ = manifest.get("license")
+    if isinstance(license_, dict):
+        license_ = license_.get("type")
+    if not isinstance(license_, str) or not license_.strip():
+        license_ = "Unknown"
+    return Dep(manifest["name"], version if isinstance(version, str) else None, license_)
+
+
 def installed(modules: str, name: str, version: str | None) -> list[Dep]:
     """Read a package the listing dropped from its manifest in pnpm's isolated
     store (node_modules/.pnpm). Empty when there is no readable manifest."""
     stem = f"{name.replace('/', '+')}@{version or ''}"
     found: set[Dep] = set()
     for folder in glob.glob(os.path.join(glob.escape(modules), glob.escape(stem) + "*")):
-        try:
-            with open(os.path.join(folder, "node_modules", name, "package.json"), encoding="utf-8") as fh:
-                manifest = json.load(fh)
-        except (OSError, json.JSONDecodeError):
+        dep = manifest_dep(os.path.join(folder, "node_modules", name), name)
+        if dep is None or (version is not None and str(dep.version).split("+")[0] != version):
             continue
-        if not isinstance(manifest, dict) or manifest.get("name") != name:
-            continue
-        actual = manifest.get("version")
-        if version is not None and str(actual).split("+")[0] != version:
-            continue
-        license_ = manifest.get("license")
-        if isinstance(license_, dict):
-            license_ = license_.get("type")
-        if not isinstance(license_, str) or not license_.strip():
-            license_ = "Unknown"
-        found.add(Dep(name, actual if isinstance(actual, str) else None, license_))
+        found.add(dep)
     return sorted(found)
+
+
+def store_packages(modules: str) -> list[tuple[str, str]]:
+    """(store entry, folder) of every package in the isolated store. In an
+    entry's node_modules the package itself is a directory and what it depends
+    on are links."""
+    found = []
+    for entry in sorted(glob.glob(os.path.join(glob.escape(modules), "*", "node_modules"))):
+        for child in sorted(os.scandir(entry), key=lambda c: c.name):
+            if child.name.startswith(".") or not child.is_dir(follow_symlinks=False):
+                continue
+            inner = sorted(os.scandir(child.path), key=lambda c: c.name) if child.name.startswith("@") else [child]
+            found += [
+                (os.path.basename(os.path.dirname(entry)), c.path) for c in inner if c.is_dir(follow_symlinks=False)
+            ]
+    return found
+
+
+def installed_unlisted(modules: str, deps: list[Dep], own: set[str]) -> tuple[int, list[Dep], list[str]]:
+    """Compare what the install put on disk with the listing: how many installed
+    package versions there are, those the listing leaves out (read from their
+    manifests), and the store entries whose manifest cannot be read. `own` names
+    the repository's workspace packages that pnpm copies into the store."""
+    names = {d.name for d in deps}
+    exact = {(d.name, (d.version or "").split("+")[0]) for d in deps}
+    seen: set[tuple[str, str]] = set()
+    unlisted: set[Dep] = set()
+    unreadable: list[str] = []
+    for entry, folder in store_packages(modules):
+        ref = entry[entry.find("@", 1) + 1 :]  # the store entry is <name>@<version or source>
+        if ref.startswith("runtime+"):
+            continue  # Node.js itself
+        dep = manifest_dep(folder)
+        if dep is None:
+            unreadable.append(entry)
+            continue
+        if ref.startswith("file+") and dep.name in own:
+            continue
+        version = (dep.version or "").split("+")[0]
+        seen.add((dep.name, version))
+        # A local, git or tarball install is listed under its source, not the
+        # version in its manifest, so it is matched by name.
+        by_name = not ref[:1].isdigit()
+        if (dep.name in names) if by_name else ((dep.name, version) in exact):
+            continue
+        unlisted.add(dep)
+    return len(seen), sorted(unlisted), unreadable
 
 
 # --- output ------------------------------------------------------------------
@@ -621,6 +695,7 @@ def label(dep: Dep) -> str:
 
 def run(args: argparse.Namespace) -> int:
     deps = load_pnpm(args.pnpm_json)
+    listed = len(deps)
     exceptions = load_exceptions(args.exceptions)
     wanted = missing = None
     if args.lockfile:
@@ -634,6 +709,15 @@ def run(args: argparse.Namespace) -> int:
             deps = deps + found
             for dep in found:
                 print(one_line(f"manifest {label(dep)}  {dep.license}  (not in pnpm's listing; read from the install)"))
+
+    compared = None
+    unreadable: list[str] = []
+    if args.modules:
+        own = workspace_copies(args.lockfile) if args.lockfile else set()
+        compared, unlisted, unreadable = installed_unlisted(args.modules, deps, own)
+        for dep in unlisted:
+            print(one_line(f"manifest {label(dep)}  {dep.license}  (not in pnpm's listing; read from the install)"))
+        deps = deps + unlisted
 
     new_exceptions: list[dict] = []
     if args.base_exceptions is not None:
@@ -710,9 +794,23 @@ def run(args: argparse.Namespace) -> int:
             f"{len(missing)} of {len(wanted)} production packages in the lockfile are missing from "
             f"the license listing, so they were not checked: {shown}"
         )
+    elif unreadable:
+        shown = ", ".join(unreadable[:20]) + (f" and {len(unreadable) - 20} more" if len(unreadable) > 20 else "")
+        incomplete = f"{len(unreadable)} installed packages have no readable package.json, so they were not checked: {shown}"
+    elif compared == 0 and wanted:
+        incomplete = (
+            f"the lockfile has production packages but none is installed under {args.modules}, "
+            "so the listing could not be compared with the install"
+        )
+    if incomplete:
         print("::error title=License check incomplete::" + gh_escape(incomplete))
     elif wanted is not None:
-        print(f"Coverage: all {len(wanted)} production packages in the lockfile are in the listing.")
+        print(f"Coverage: all {len(wanted)} production packages the lockfile requires were checked.")
+    if compared is not None and not incomplete:
+        print(
+            f"Coverage: all {compared} installed package versions were checked "
+            f"(read from manifests because the listing lacks them: {len(deps) - listed})."
+        )
 
     if args.summary:
         with open(args.summary, "a", encoding="utf-8") as fh:
@@ -841,7 +939,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--modules",
-        help="node_modules/.pnpm of an isolated install: check packages the listing drops from their manifests",
+        help="node_modules/.pnpm of an isolated install: check installed packages the listing drops from their manifests",
     )
     parser.add_argument("--platform", help="os/cpu/libc the install ran on (default: this machine's)")
     parser.add_argument("--exceptions", help="owner-approved exceptions JSON (missing file = none)")
