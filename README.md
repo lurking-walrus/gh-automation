@@ -301,7 +301,7 @@ jobs:
 | --- | --- | --- |
 | `orm` | `drizzle` | `drizzle` or `prisma`. |
 | `db-url-output` | `db_url_pooled` | `create-branch-action` output used as `DATABASE_URL`. An empty one fails the job. |
-| `self-hosted-labels` | `["self-hosted","Linux"]` | Labels for private callers on the fleet; `["ubuntu-latest"]` keeps the key off it. |
+| `self-hosted-labels` | `["self-hosted","Linux","X64"]` | Labels for private callers on the fleet; `["ubuntu-latest"]` keeps the key off it. |
 | `require-self-hosted-guard` | `false` | Create the branch only when `USE_SELF_HOSTED_RUNNER` is `false`. |
 | `prisma-working-directory`, `verify-migration-status` | `.`, `false` | Prisma only. |
 | `node-version`, `pnpm-version` | empty | Empty reads `.nvmrc` and `packageManager`. |
