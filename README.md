@@ -78,6 +78,14 @@ Required-check contexts: **`ci / Lint & format (Biome)`**, **`ci / Type check`**
 **`ci / Unit tests (Vitest)`**, **`ci / Build`** — plus **`ci / DB migration
 check`** when `migration-check: true`.
 
+`apply-migrations: true` (with `migration-check`) also applies every drizzle
+migration to a throwaway Postgres, from empty and on top of the base branch's,
+and fails if the result differs from `src/db/schema.ts`. `seed-file` names an SQL
+file of made-up rows to load before the pull request's migrations. The job then
+needs a runner that can start a service container: a private repository on
+self-hosted runners names one with `service-runner-labels` (a JSON list).
+Public repositories always use GitHub-hosted runners.
+
 ### `auto-merge.yml`
 Turns on GitHub auto-merge (squash by default) for every non-draft,
 same-repository PR that Dependabot did not open, so a green PR lands without
