@@ -309,8 +309,14 @@ jobs:
 | `require-self-hosted-guard` | `false` | Create the branch only when `USE_SELF_HOSTED_RUNNER` is `false`. |
 | `prisma-working-directory`, `verify-migration-status` | `.`, `false` | Prisma only. |
 | `node-version`, `pnpm-version` | empty | Empty reads `.nvmrc` and `packageManager`. |
-| `expires-after-days` | `14` | Neon removes the branch by itself after this. |
+| `expires-after-days` | `14` | Neon removes the branch by itself after this. 1 to 30. |
 | `schema-diff-allow-unsecure-node` | `false` | Workaround for the diff action's Node version. |
+
+A preview branch is removed by the cleanup job when its PR closes, and failing
+that by the expiry: a cancelled cleanup run, or a PR closed by a workflow's
+`GITHUB_TOKEN` (which starts no run), leaves it until then. Both jobs name only
+`preview/pr-<number>` and refuse a branch Neon marks default, primary or
+protected. They share one concurrency group per PR, so they never overlap.
 
 ### `lockfile-guard.yml`
 Proves a repo's lockfile is well-formed and in sync with its manifest.
