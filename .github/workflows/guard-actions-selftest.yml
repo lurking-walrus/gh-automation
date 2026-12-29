@@ -1,0 +1,70 @@
+name: Guard actions self-test
+
+# Proves actions/deploy-guards, actions/check-migrations and actions/secret-scan
+# before apps pin them: tests/guard-actions/run-tests.sh runs their steps against
+# input they must pass and input they must refuse, and the other jobs use the
+# actions themselves from this commit.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/guard-actions-selftest.yml"
+      - ".github/workflows/secret-scan.yml"
+      - "actions/**"
+      - "scripts/deploy-guards/**"
+      - "tests/lib/**"
+      - "tests/guard-actions/**"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/guard-actions-selftest.yml"
+      - ".github/workflows/secret-scan.yml"
+      - "actions/**"
+      - "scripts/deploy-guards/**"
+      - "tests/lib/**"
+      - "tests/guard-actions/**"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    name: selftest
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux"]' || '["ubuntu-latest"]') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Run the guard action tests
+        run: tests/guard-actions/run-tests.sh
+
+  deploy-guards:
+    name: use deploy-guards
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # A local action has to be checked out before it can be used.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./actions/deploy-guards
+
+  check-migrations:
+    name: use check-migrations
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./actions/check-migrations
+        with:
+          migrations-path: "tests/deploy-guards/*.sql"
+
+  secret-scan:
+    name: use secret-scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./actions/secret-scan

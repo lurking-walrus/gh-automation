@@ -1,0 +1,43 @@
+name: Destructive migration check
+description: >-
+  The destructive-migration check of deploy-guards.yml as steps, for a caller
+  that keeps its own job and required-check name. Call it on pull_request.
+  Checks the repository out itself. Needs only contents: read.
+
+inputs:
+  migrations-path:
+    description: "git pathspec of the migration files, e.g. drizzle/*.sql"
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Refuse to check nothing
+      shell: bash
+      env:
+        EVENT: ${{ github.event_name }}
+        MIGRATIONS: ${{ inputs.migrations-path }}
+      run: |
+        set -euo pipefail
+        if [ "$EVENT" != pull_request ]; then
+          echo "::error::This check reads a pull request's new migrations; call it on pull_request only."
+          exit 1
+        fi
+        if [ -z "$MIGRATIONS" ]; then
+          echo "::error::migrations-path is empty."
+          exit 1
+        fi
+
+    # Credentials stay: the script fetches the base branch.
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        fetch-depth: 0
+
+    - name: Reject destructive SQL in new migrations without the label
+      shell: bash
+      env:
+        SCRIPTS: ${{ github.action_path }}/../../scripts/deploy-guards
+        BASE_REF: ${{ github.base_ref }}
+        ALLOWED: ${{ contains(github.event.pull_request.labels.*.name, 'destructive-migration') }}
+        MIGRATIONS: ${{ inputs.migrations-path }}
+      run: bash "$SCRIPTS/check-migrations.sh"
