@@ -1,0 +1,74 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      mit-dep:
+        specifier: file:vendor/mit-dep
+        version: file:vendor/mit-dep
+
+  packages/a:
+    dependencies:
+      b:
+        specifier: workspace:*
+        version: link:../b
+      gpl-dep:
+        specifier: file:../../vendor/gpl-dep
+        version: file:vendor/gpl-dep
+    devDependencies:
+      devonly:
+        specifier: file:../../vendor/devonly
+        version: file:vendor/devonly
+    optionalDependencies:
+      other-os:
+        specifier: file:../../vendor/other-os
+        version: file:vendor/other-os
+
+  packages/b:
+    dependencies:
+      peer:
+        specifier: file:../../vendor/peer
+        version: file:vendor/peer
+
+packages:
+
+  deep@file:vendor/deep:
+    resolution: {directory: vendor/deep, type: directory}
+
+  devonly@file:vendor/devonly:
+    resolution: {directory: vendor/devonly, type: directory}
+
+  gpl-dep@file:vendor/gpl-dep:
+    resolution: {directory: vendor/gpl-dep, type: directory}
+
+  mit-dep@file:vendor/mit-dep:
+    resolution: {directory: vendor/mit-dep, type: directory}
+
+  other-os@file:vendor/other-os:
+    resolution: {directory: vendor/other-os, type: directory}
+    os: [aix]
+
+  peer@file:vendor/peer:
+    resolution: {directory: vendor/peer, type: directory}
+
+snapshots:
+
+  deep@file:vendor/deep: {}
+
+  devonly@file:vendor/devonly: {}
+
+  gpl-dep@file:vendor/gpl-dep:
+    dependencies:
+      deep: file:vendor/deep
+
+  mit-dep@file:vendor/mit-dep: {}
+
+  other-os@file:vendor/other-os:
+    optional: true
+
+  peer@file:vendor/peer: {}

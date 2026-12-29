@@ -1,0 +1,1 @@
+{"name":"a","version":"1.0.0","license":"MIT","private":true,"dependencies":{"b":"workspace:*","gpl-dep":"file:../../vendor/gpl-dep"},"optionalDependencies":{"other-os":"file:../../vendor/other-os"},"devDependencies":{"devonly":"file:../../vendor/devonly"}}

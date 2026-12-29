@@ -494,8 +494,10 @@ read, and nothing that needs GitHub's paid dependency review on private
 repositories (lurking-walrus/infra#24, item 3).
 
 For a pnpm repository it runs `pnpm install --frozen-lockfile --prod
---ignore-scripts` (no install scripts run) and `pnpm licenses list --json
---prod`, then
+--ignore-scripts` (no install scripts run) and `pnpm licenses list -r --json
+--prod` (every workspace package; `-r` where there is a
+`pnpm-workspace.yaml`), both with `--config.node-linker=isolated`
+for this job only, then
 [`scripts/license-check/license_check.py`](scripts/license-check/license_check.py)
 sorts each package version into the policy's rows:
 
@@ -541,13 +543,20 @@ jobs:
 Check context: **`licenses / check`**. Add it to a repository's required
 checks only after its first run is green (or its failures are signed off).
 
+**Complete or failing.** The listing is compared with the production packages
+in `pnpm-lock.yaml`, leaving out optional packages of other platforms and
+what only an optional peer brings in. pnpm can drop a package from its
+listing; the job reads that one from its installed manifest. If one still
+cannot be checked, the job fails and names it. This needs lockfile version 9.
+
 **Report-only.** `report-only: true` writes the same findings to the job
 summary and as warning annotations, but passes when a dependency needs owner
 sign-off. Use it where a failing check would block merges before the owner
 has decided the findings: on a private repository merge-when-green
 (`auto-merge-reusable.yml`) treats every failing check as blocking, required
 or not, and a template passes its callers on to every repository made from
-it. A malformed exceptions file or a failed install still fails.
+it. A malformed exceptions file, a failed install or an incomplete listing
+still fails.
 
 **Owner-approved exceptions** live in the calling repository, in
 `.github/license-exceptions.json`. Only the owner adds one, in a PR:

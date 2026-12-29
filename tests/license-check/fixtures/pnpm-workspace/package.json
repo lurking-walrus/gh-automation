@@ -1,0 +1,1 @@
+{"name":"fixture-license-workspace","version":"1.0.0","license":"MIT","private":true,"dependencies":{"mit-dep":"file:vendor/mit-dep"}}
