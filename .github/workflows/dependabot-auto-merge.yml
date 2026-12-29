@@ -197,7 +197,7 @@ jobs:
 
   auto-merge:
     if: github.event_name != 'workflow_run' && github.actor == 'dependabot[bot]'
-    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux"]' || '["ubuntu-latest"]') }}
     # A newer push to the same PR supersedes this run's wait.
     concurrency:
       group: dependabot-auto-merge-wait-${{ github.repository }}-${{ github.event.pull_request.number }}
@@ -373,7 +373,7 @@ jobs:
   merge:
     needs: auto-merge
     if: needs.auto-merge.outputs.ready == 'true'
-    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux","X64"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 15
     # THE LOCK: one Dependabot merge per repository at a time. Queued, never
     # cancel-in-progress. The key MUST include github.repository: in a reusable
