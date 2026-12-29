@@ -545,9 +545,11 @@ checks only after its first run is green (or its failures are signed off).
 
 **Complete or failing.** The listing is compared with the production packages
 in `pnpm-lock.yaml`, leaving out optional packages of other platforms and
-what only an optional peer brings in. pnpm can drop a package from its
-listing; the job reads that one from its installed manifest. If one still
-cannot be checked, the job fails and names it. This needs lockfile version 9.
+what only an optional peer brings in, and with every package the install put in
+`node_modules/.pnpm`, which includes those optional peers. pnpm can drop a
+package from its listing; the job reads that one from its installed manifest.
+If one still cannot be checked, the job fails and names it. This needs lockfile
+version 9.
 
 **Report-only.** `report-only: true` writes the same findings to the job
 summary and as warning annotations, but passes when a dependency needs owner

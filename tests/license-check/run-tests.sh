@@ -521,14 +521,14 @@ put peer@1.0.0 peer '{"name":"peer","version":"1.0.0","license":"MIT"}'
 cov 0 "...and passes when it is allowed" --modules "$store"
 has "...counted" "$work/summary.md" "Checked 2 package versions"
 has "...and the log says how many installed ones it compared" "$work/out.log" "2 installed package versions"
-has "...and how many came from a manifest" "$work/out.log" "1 read from its manifest"
+has "...and how many came from a manifest" "$work/out.log" "lacks them: 1)."
 pnpm_json "$j" "MIT|host@1.0.0" "MIT|peer@1.0.0"
 cov 0 "a complete listing reads no manifest" --modules "$store"
-has "...and says so" "$work/out.log" "0 read from its manifest"
+has "...and says so" "$work/out.log" "lacks them: 0)."
 put tool@https+++example.com+tool.tgz tool '{"name":"tool","version":"3.0.0","license":"MIT"}'
 pnpm_json "$j" "MIT|host@1.0.0" "MIT|peer@1.0.0" "MIT|tool@https://example.com/tool.tgz"
 cov 0 "an installed tarball dependency is matched by name" --modules "$store"
-has "...not read again" "$work/out.log" "0 read from its manifest"
+has "...not read again" "$work/out.log" "lacks them: 0)."
 mkdir -p "$store/broken@1.0.0/node_modules/broken"
 cov 2 "an installed package with no readable manifest is not a pass" --modules "$store" --report-only
 has "...and is named" "$work/out.log" "broken@1.0.0"

@@ -48,9 +48,10 @@ name: License check (reusable)
 # Only the owner adds an exception. On a pull request, entries that are not on
 # the base branch are flagged in a warning and in the summary.
 #
-# The listing is then compared with the production packages in pnpm-lock.yaml.
-# pnpm can drop a package from its listing; that one is read from its installed
-# manifest. If one still cannot be checked, the job fails.
+# The listing is then compared with the production packages in pnpm-lock.yaml and
+# with what the install put in node_modules/.pnpm. pnpm can drop a package from
+# its listing; that one is read from its installed manifest. If one still cannot
+# be checked, the job fails.
 #
 # `report-only: true` reports the same findings (job summary, and warning
 # annotations instead of errors) but passes when a dependency needs owner
