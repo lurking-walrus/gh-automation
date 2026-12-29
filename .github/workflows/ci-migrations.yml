@@ -1,0 +1,63 @@
+name: CI migration check self-test
+
+# Runs ci.yml's "apply migrations" step for real against planted bad migrations,
+# and checks which runner its job asks for (tools/tests/test_ci_migrations.py).
+# Only changes to these files pay for the Postgres service.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/ci.yml"
+      - ".github/workflows/ci-migrations.yml"
+      - "tools/tests/test_ci_migrations.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Planted migrations
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Install the fixture's packages
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/fixture"
+          cd "$RUNNER_TEMP/fixture"
+          echo '{"private":true}' >package.json
+          npm install --no-save --no-audit --no-fund --ignore-scripts --before=2026-12-28 \
+            drizzle-orm@0.45.4 drizzle-kit@0.31.11 pg@8.23.1
+      - name: Run the planted migrations
+        env:
+          PGPORT_HOST: ${{ job.services.postgres.ports['5432'] }}
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          export DATABASE_URL="postgresql://postgres:postgres@localhost:$PGPORT_HOST/postgres"
+          export FIXTURE_NODE_MODULES="$RUNNER_TEMP/fixture/node_modules"
+          python3 -m pip install --quiet --disable-pip-version-check --user pyyaml==6.0.3
+          python3 tools/tests/test_ci_migrations.py

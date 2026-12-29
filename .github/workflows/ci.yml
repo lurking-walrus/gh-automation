@@ -19,6 +19,18 @@ on:
         description: "Require a drizzle migration when src/db/schema.ts changes"
         type: boolean
         default: false
+      apply-migrations:
+        description: "With migration-check -- apply every drizzle migration to a throwaway Postgres, from empty and on top of the base branch's, and fail if the result differs from what src/db/schema.ts would generate. Needs a runner that can start a service container."
+        type: boolean
+        default: false
+      seed-file:
+        description: "With apply-migrations -- an SQL file of made-up rows, loaded after the base branch's migrations and before the pull request's, so a migration that existing rows would break fails. The base branch's copy is used when it has one; the pull request's own copy must load into its own schema. Empty (the default) loads nothing."
+        type: string
+        default: ""
+      service-runner-labels:
+        description: "With apply-migrations, private repositories only -- runs-on labels, as a JSON list, for self-hosted runners that can start a service container. Empty (the default) uses the same runners as the other jobs."
+        type: string
+        default: ""
       node-version:
         description: "Node.js version"
         type: string
@@ -107,11 +119,32 @@ jobs:
   migration-check:
     name: DB migration check
     if: ${{ inputs.migration-check && github.event_name == 'pull_request' }}
-    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && (inputs.apply-migrations && startsWith(inputs.service-runner-labels, '["') && endsWith(inputs.service-runner-labels, '"]') && inputs.service-runner-labels || '["self-hosted","Linux"]') || '["ubuntu-latest"]') }}
+    timeout-minutes: 20
+    # This job runs the pull request's code with apply-migrations, forks' too:
+    # keep it free of secrets and write permissions.
+    permissions:
+      contents: read
+    services:
+      postgres:
+        # An empty image starts no service, so only apply-migrations pays for one.
+        image: ${{ inputs.apply-migrations && 'postgres:17-alpine' || '' }}
+        env:
+          POSTGRES_PASSWORD: postgres
+        # A dynamic host port, so jobs sharing a Docker daemon do not collide.
+        ports:
+          - 5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          # apply-migrations runs the pull request's schema.ts.
+          persist-credentials: ${{ !inputs.apply-migrations }}
       - name: Require a migration when schema.ts changes
         env:
           BASE: origin/${{ github.event.pull_request.base.ref }}
@@ -126,6 +159,189 @@ jobs:
           fi
           echo "::error::src/db/schema.ts changed but no drizzle/ migration added. Run: pnpm db:generate --name <name>"
           exit 1
+
+      - name: Resolve the Postgres host port
+        if: ${{ inputs.apply-migrations }}
+        env:
+          PGPORT_HOST: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PGPORT_HOST}" ]; then
+            echo "Could not resolve the postgres service host port." >&2
+            exit 1
+          fi
+          echo "DATABASE_URL=postgresql://postgres:postgres@localhost:${PGPORT_HOST}/postgres" >> "$GITHUB_ENV"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        if: ${{ inputs.apply-migrations }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        if: ${{ inputs.apply-migrations }}
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: ${{ (vars.USE_SELF_HOSTED_RUNNER == 'false' || !github.event.repository.private) && 'pnpm' || '' }}
+      # A value that does not look like a list was ignored by runs-on above.
+      - name: Check service-runner-labels
+        if: ${{ inputs.apply-migrations }}
+        env:
+          LABELS: ${{ github.event.repository.private && inputs.service-runner-labels || '' }}
+        run: |
+          node -e '
+            const value = process.env.LABELS;
+            if (!value) process.exit(0);
+            let labels;
+            try { labels = JSON.parse(value); } catch {}
+            if (!Array.isArray(labels) || !labels.length || !labels.every((l) => typeof l === "string" && l)) {
+              console.log("::error::service-runner-labels must be a JSON list of runner labels, or empty.");
+              process.exit(1);
+            }
+          '
+      - name: Install dependencies to apply the migrations
+        if: ${{ inputs.apply-migrations }}
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      # The migrator and drizzle-kit are the ones the app's lockfile pins. This
+      # script is also kept in a second copy: tools/tests/test_ci_migrations.py
+      # holds its hash, so a change to one is made to both.
+      - name: Apply the migrations to a throwaway database
+        if: ${{ inputs.apply-migrations }}
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+          SEED_FILE: ${{ inputs.seed-file }}
+          MIGRATIONS: drizzle
+        run: |
+          set -euo pipefail
+          server="${DATABASE_URL%/postgres}"
+          work="$RUNNER_TEMP/ci-migrations"
+          rm -rf "$work"
+          mkdir -p "$work/base" "$work/new"
+          fail() { echo "::error::$1"; exit 1; }
+          sql() { db="$1"; shift; docker exec -i "$PG_CONTAINER" psql -U postgres -X -q -v ON_ERROR_STOP=1 -d "$db" "$@"; }
+          fresh() {
+            sql postgres -c "DROP DATABASE IF EXISTS $1 WITH (FORCE)" -c "CREATE DATABASE $1"
+          }
+          journal_length() { node -p 'JSON.parse(require("fs").readFileSync(process.argv[1])).entries.length' "$1/meta/_journal.json"; }
+
+          # The same migrator `drizzle-kit migrate` calls, but it prints the
+          # database's error. In the checkout so its imports resolve there.
+          trap 'rm -f .ci-migrate.mjs' EXIT
+          cat >.ci-migrate.mjs <<'JS'
+          import { drizzle } from "drizzle-orm/node-postgres";
+          import { migrate } from "drizzle-orm/node-postgres/migrator";
+          import pg from "pg";
+
+          const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
+          try {
+            await migrate(drizzle(pool), { migrationsFolder: process.argv[2] });
+          } catch (error) {
+            console.log(`::error::${(error.cause ?? error).message.replaceAll("\n", " ")}`);
+            process.exitCode = 1;
+          } finally {
+            await pool.end();
+          }
+          JS
+          apply() { # database, migrations folder, what is being done
+            DATABASE_URL="$server/$1" node .ci-migrate.mjs "$2" || fail "Migrations failed $3."
+            # Drizzle skips, without a word, a migration dated before the last one applied.
+            want="$(journal_length "$2")"
+            have="$(sql "$1" -At -c 'SELECT count(*) FROM drizzle.__drizzle_migrations')"
+            [ "$have" = "$want" ] ||
+              fail "Only $have of $want migrations are applied $3. A new migration is dated before one already merged: generate it again."
+          }
+          seed() { # database, file
+            sql "$1" -1 -f - <"$2" || fail "$SEED_FILE does not load into the $3."
+          }
+          if [ -n "$SEED_FILE" ] && [ ! -f "$SEED_FILE" ]; then
+            fail "seed-file $SEED_FILE is not in the checkout."
+          fi
+
+          echo "::group::Every migration, from empty"
+          fresh ci_empty
+          apply ci_empty "$MIGRATIONS" "from an empty database"
+          [ -z "$SEED_FILE" ] || seed ci_empty "$SEED_FILE" "pull request's schema (update it with the schema)"
+          echo "::endgroup::"
+
+          # A pull request's checkout is its merge into the base branch, so the
+          # first parent is the base.
+          echo "::group::The base branch's migrations, then the pull request's"
+          fresh ci_upgrade
+          if git cat-file -e "HEAD^1:$MIGRATIONS/meta/_journal.json" 2>/dev/null; then
+            git archive HEAD^1 -- "$MIGRATIONS" | tar -x -C "$work/base"
+            apply ci_upgrade "$work/base/$MIGRATIONS" "on the base branch"
+            if [ -n "$SEED_FILE" ]; then
+              base_seed="$SEED_FILE"
+              if git cat-file -e "HEAD^1:$SEED_FILE" 2>/dev/null; then
+                base_seed="$work/seed.sql"
+                git show "HEAD^1:$SEED_FILE" >"$base_seed"
+              fi
+              seed ci_upgrade "$base_seed" "base branch's schema"
+            fi
+          fi
+          apply ci_upgrade "$MIGRATIONS" "on a database that already had the base branch's migrations"
+          echo "::endgroup::"
+
+          echo "::group::What src/db/schema.ts would generate"
+          node_modules/.bin/drizzle-kit export --config=drizzle.config.ts >"$work/schema.sql"
+          fresh ci_reference
+          # schema.ts cannot create an extension its types may need.
+          sql ci_empty -At -c "SELECT format('CREATE EXTENSION IF NOT EXISTS %I;', extname) FROM pg_extension WHERE extname <> 'plpgsql'" >"$work/extensions.sql"
+          sql ci_reference -f - <"$work/extensions.sql"
+          sql ci_reference -1 -f - <"$work/schema.sql"
+          echo "::endgroup::"
+
+          # One line per thing schema.ts can declare, so column order and the
+          # order objects were made in do not matter. Functions and triggers it
+          # cannot declare are not listed.
+          cat >"$work/catalog.sql" <<'SQL'
+          SET search_path = pg_catalog;
+          WITH relations AS (
+            SELECT c.oid, c.relkind, c.relrowsecurity, format('%s.%s', n.nspname, c.relname) AS name
+            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'drizzle') AND n.nspname NOT LIKE 'pg\_%'
+              AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e')
+          )
+          SELECT regexp_replace(line, '\s+', ' ', 'g') FROM (
+            SELECT format('table|%s|rls=%s', name, relrowsecurity) AS line FROM relations WHERE relkind IN ('r', 'p')
+            UNION ALL
+            SELECT format('column|%s|%s|%s|notnull=%s|default=%s|identity=%s|generated=%s', r.name, a.attname,
+                format_type(a.atttypid, a.atttypmod), a.attnotnull, pg_get_expr(d.adbin, d.adrelid), a.attidentity, a.attgenerated)
+              FROM relations r JOIN pg_attribute a ON a.attrelid = r.oid AND a.attnum > 0 AND NOT a.attisdropped
+              LEFT JOIN pg_attrdef d ON d.adrelid = r.oid AND d.adnum = a.attnum
+              WHERE r.relkind IN ('r', 'p')
+            UNION ALL
+            SELECT format('constraint|%s|%s|%s', r.name, k.conname, pg_get_constraintdef(k.oid))
+              FROM relations r JOIN pg_constraint k ON k.conrelid = r.oid WHERE k.contype <> 'n'
+            UNION ALL
+            SELECT format('index|%s|%s', r.name, pg_get_indexdef(i.indexrelid))
+              FROM relations r JOIN pg_index i ON i.indrelid = r.oid
+            UNION ALL
+            SELECT format('view|%s|%s', name, pg_get_viewdef(oid)) FROM relations WHERE relkind IN ('v', 'm')
+            UNION ALL
+            SELECT format('sequence|%s|%s|%s|%s', r.name, format_type(s.seqtypid, NULL), s.seqincrement, s.seqstart)
+              FROM relations r JOIN pg_sequence s ON s.seqrelid = r.oid
+            UNION ALL
+            SELECT format('policy|%s.%s|%s|%s|%s|%s|%s', schemaname, tablename, policyname, cmd, roles, qual, with_check)
+              FROM pg_policies
+            UNION ALL
+            SELECT format('enum|%s.%s|%s', n.nspname, t.typname, string_agg(e.enumlabel, ',' ORDER BY e.enumsortorder))
+              FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid JOIN pg_namespace n ON n.oid = t.typnamespace
+              GROUP BY n.nspname, t.typname
+          ) lines;
+          SQL
+          catalog() { sql "$1" -At -f - <"$work/catalog.sql" | LC_ALL=C sort; }
+          catalog ci_reference >"$work/schema.txt"
+          drift=0
+          for database in ci_empty ci_upgrade; do
+            catalog "$database" >"$work/$database.txt"
+            if ! diff "$work/schema.txt" "$work/$database.txt" >"$work/$database.diff"; then
+              case "$database" in
+                ci_empty) from="an empty database" ;;
+                *) from="a database that already had the base branch's migrations" ;;
+              esac
+              echo "::error::The migrations, applied to $from, do not give what src/db/schema.ts declares."
+              echo "Lines starting '<' are only in schema.ts, lines starting '>' only in the migrated database:"
+              grep '^[<>]' "$work/$database.diff"
+              drift=1
+            fi
+          done
+          exit "$drift"
 
   security:
     name: Security scan (Semgrep)
