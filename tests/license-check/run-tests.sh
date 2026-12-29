@@ -499,6 +499,42 @@ cov 2 "a manifest for another version does not stand in" --modules "$store"
 manifest 2.0.0 'not json'
 cov 2 "an unreadable manifest does not stand in" --modules "$store"
 
+echo "== installed but not listed =="
+# The lockfile comparison leaves out what only an optional peer brings in, so a
+# listing without one of those passes it. What the install put on disk is
+# compared with the listing too.
+lockfile "$(printf "importers:\n\n  .:\n    dependencies:\n      host:\n        specifier: 1.0.0\n        version: 1.0.0\n      lib:\n        specifier: workspace:*\n        version: file:packages/lib\n\n  packages/lib: {}\n\npackages:\n\n  host@1.0.0:\n    resolution: {integrity: x}\n    peerDependencies:\n      peer: '*'\n    peerDependenciesMeta:\n      peer:\n        optional: true\n\nsnapshots:\n\n  host@1.0.0:\n    optionalDependencies:\n      peer: 1.0.0\n\n  lib@file:packages/lib: {}\n\n  peer@1.0.0: {}")"
+store="$work/store-installed"
+put() { # put <store entry> <package> <json>
+  local d="$store/$1/node_modules/$2"; mkdir -p "$d"; printf '%s\n' "$3" >"$d/package.json"
+}
+put host@1.0.0 host '{"name":"host","version":"1.0.0","license":"MIT"}'
+put lib@file+packages+lib lib '{"name":"lib","version":"0.0.0"}'
+put peer@1.0.0 peer '{"name":"peer","version":"1.0.0","license":"GPL-3.0-only"}'
+ln -s ../../peer@1.0.0/node_modules/peer "$store/host@1.0.0/node_modules/peer"
+mkdir -p "$store/node_modules"
+pnpm_json "$j" "MIT|host@1.0.0"
+cov 1 "an installed package the listing leaves out is checked" --modules "$store"
+has "...and judged by the table" "$work/out.log" "peer@1.0.0 is licensed GPL-3.0-only"
+hasnt "...a workspace package of the repository's own is not" "$work/out.log" "lib@0.0.0"
+put peer@1.0.0 peer '{"name":"peer","version":"1.0.0","license":"MIT"}'
+cov 0 "...and passes when it is allowed" --modules "$store"
+has "...counted" "$work/summary.md" "Checked 2 package versions"
+has "...and the log says how many installed ones it compared" "$work/out.log" "2 installed package versions"
+has "...and how many came from a manifest" "$work/out.log" "1 read from its manifest"
+pnpm_json "$j" "MIT|host@1.0.0" "MIT|peer@1.0.0"
+cov 0 "a complete listing reads no manifest" --modules "$store"
+has "...and says so" "$work/out.log" "0 read from its manifest"
+put tool@https+++example.com+tool.tgz tool '{"name":"tool","version":"3.0.0","license":"MIT"}'
+pnpm_json "$j" "MIT|host@1.0.0" "MIT|peer@1.0.0" "MIT|tool@https://example.com/tool.tgz"
+cov 0 "an installed tarball dependency is matched by name" --modules "$store"
+has "...not read again" "$work/out.log" "0 read from its manifest"
+mkdir -p "$store/broken@1.0.0/node_modules/broken"
+cov 2 "an installed package with no readable manifest is not a pass" --modules "$store" --report-only
+has "...and is named" "$work/out.log" "broken@1.0.0"
+cov 2 "a store with nothing in it is not a pass" --modules "$work/no-store"
+has "...as incomplete" "$work/out.log" "::error title=License check incomplete::"
+
 echo "== workflow steps against a fixture pnpm project =="
 if need pnpm; then
   run_steps() { # run_steps <dir> <exceptions file, relative to dir> [report-only]: detect, install, list, classify
