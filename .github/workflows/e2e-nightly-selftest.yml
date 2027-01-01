@@ -1,0 +1,48 @@
+name: E2E nightly self-test
+
+# Runs tests/e2e-nightly/run-tests.sh: the shipped image and environment steps
+# of e2e-nightly.yml, and its database switch. Runs on every PR/push that
+# touches the workflow or its tests.
+#
+# GitHub-hosted: this repository is public, so a self-hosted runner would run
+# fork-PR code on the host (see actionlint.yml).
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/e2e-nightly.yml"
+      - ".github/workflows/e2e-nightly-selftest.yml"
+      - "tests/e2e-nightly/**"
+      - "tests/lib/**"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/e2e-nightly.yml"
+      - ".github/workflows/e2e-nightly-selftest.yml"
+      - "tests/e2e-nightly/**"
+      - "tests/lib/**"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  selftest:
+    name: selftest
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux"]' || '["ubuntu-latest"]') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "24"
+      - name: Run end-to-end workflow tests
+        run: tests/e2e-nightly/run-tests.sh

@@ -1,0 +1,169 @@
+name: End-to-end tests (reusable)
+
+# Reusable workflow: one app's Playwright suite, against a production build,
+# by default on a throwaway Postgres. The caller owns the schedule; run it
+# nightly, not as a merge gate. Call it with:
+#
+#   on:
+#     schedule:
+#       - cron: "47 8 * * *"
+#     workflow_dispatch:
+#   permissions:
+#     contents: read
+#   jobs:
+#     e2e:
+#       uses: lurking-walrus/gh-automation/.github/workflows/e2e-nightly.yml@<sha>
+#
+# The resulting check context is "e2e / End-to-end tests".
+#
+# There is deliberately no secrets input: the database dies with the job, the
+# auth secret is generated here, and `env` takes non-secret test values only.
+# In a public repository the log and the uploaded report are public.
+
+on:
+  workflow_call:
+    inputs:
+      playwright-image:
+        description: "Playwright container, pinned by digest, with the version in its tag. The tag must match the caller's installed @playwright/test; the job fails before the build when it does not."
+        type: string
+        default: "mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199"
+      database:
+        description: "Start a throwaway Postgres, set DATABASE_URL and run migrate-command. false for an app with no database"
+        type: boolean
+        default: true
+      service-runner-labels:
+        description: "Private repositories only -- runs-on labels, as a JSON list, for self-hosted runners that can start containers. Empty (the default) uses [\"self-hosted\",\"Linux\"]"
+        type: string
+        default: ""
+      migrate-command:
+        description: "Applies the app's migrations to DATABASE_URL (the throwaway Postgres)"
+        type: string
+        default: "pnpm exec drizzle-kit migrate"
+      build-command:
+        description: "Production build. Must not need a hosted service"
+        type: string
+        default: "pnpm exec next build"
+      test-command:
+        description: "Runs the suite with one worker. The app's playwright.config.ts starts the built server when E2E_SERVER is \"start\""
+        type: string
+        default: "pnpm exec playwright test --workers=1"
+      env:
+        description: "Extra KEY=VALUE lines (one per line, # comments allowed) for migrate, build and tests. Non-secret test values only; they override the defaults"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+# Not the caller's group name: the same group on both sides deadlocks the call.
+concurrency:
+  group: e2e-nightly-reusable-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  e2e:
+    name: End-to-end tests
+    timeout-minutes: 30
+    # Runs in a container, with a service container unless database is false.
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && (startsWith(inputs.service-runner-labels, '["') && endsWith(inputs.service-runner-labels, '"]') && inputs.service-runner-labels || '["self-hosted","Linux"]') || '["ubuntu-latest"]') }}
+    # Browsers and their system libraries come with the image: no
+    # `playwright install`, which wants root apt on a rootless runner.
+    container:
+      image: ${{ inputs.playwright-image }}
+      options: --ipc=host
+    services:
+      postgres:
+        # An empty image starts no service.
+        image: ${{ inputs.database && 'postgres:17-alpine' || '' }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: e2e
+        # No published port: the job is a container on the same network and
+        # cannot collide with a sibling job's port.
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      # A value that does not look like a list was ignored by runs-on above.
+      - name: Check service-runner-labels
+        shell: bash
+        env:
+          LABELS: ${{ github.event.repository.private && inputs.service-runner-labels || '' }}
+        run: |
+          [ -z "$LABELS" ] || node -e '
+            let v = null;
+            try { v = JSON.parse(process.env.LABELS); } catch {}
+            if (!Array.isArray(v) || v.length === 0 || v.some((l) => typeof l !== "string" || !l) || !process.env.LABELS.startsWith("[\"") || !process.env.LABELS.endsWith("\"]")) {
+              console.log("::error::service-runner-labels must be a JSON list of runner labels, or empty.");
+              process.exit(1);
+            }
+          '
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+          cache: ${{ (vars.USE_SELF_HOSTED_RUNNER == 'false' || !github.event.repository.private) && 'pnpm' || '' }}
+      - run: pnpm install --frozen-lockfile
+      - name: Check the Playwright image matches @playwright/test
+        env:
+          IMAGE: ${{ inputs.playwright-image }}
+        run: |
+          installed=$(node -p "require('@playwright/test/package.json').version")
+          image=$(printf '%s' "$IMAGE" | sed -nE 's/^[^@]*:v([0-9]+\.[0-9]+\.[0-9]+)-[a-z]+(@sha256:[0-9a-f]{64})?$/\1/p')
+          if [ "$installed" != "$image" ]; then
+            echo "::error::This repository installs @playwright/test $installed but the Playwright image is $IMAGE. Pass the matching digest-pinned image as the playwright-image input (or update the default in gh-automation's e2e-nightly.yml)."
+            exit 1
+          fi
+      - name: Set the test environment
+        env:
+          EXTRA_ENV: ${{ inputs.env }}
+          WITH_DATABASE: ${{ inputs.database }}
+        run: |
+          auth_secret=$(node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))")
+          {
+            if [ "$WITH_DATABASE" = true ]; then
+              echo "DATABASE_URL=postgresql://postgres:postgres@postgres:5432/e2e"
+            fi
+            echo "BETTER_AUTH_SECRET=$auth_secret"
+            echo "NEXT_PUBLIC_APP_URL=http://localhost:3000"
+            echo "E2E_SERVER=start"
+            printf '%s\n' "$EXTRA_ENV" | grep -E '^[A-Za-z_][A-Za-z0-9_]*=' || true
+          } >> "$GITHUB_ENV"
+      - name: Apply migrations
+        if: ${{ inputs.database }}
+        env:
+          MIGRATE_COMMAND: ${{ inputs.migrate-command }}
+        run: bash -euo pipefail -c "$MIGRATE_COMMAND"
+      - name: Build the app for production
+        env:
+          BUILD_COMMAND: ${{ inputs.build-command }}
+        run: bash -euo pipefail -c "$BUILD_COMMAND"
+      - name: Run the end-to-end suite
+        env:
+          TEST_COMMAND: ${{ inputs.test-command }}
+        run: bash -euo pipefail -c "$TEST_COMMAND"
+      - name: Report peak memory
+        if: ${{ always() }}
+        run: echo "Peak memory of the job container (bytes) $(cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo unknown)"
+      - name: Upload the report
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+      # The container runs as root, so its files in the workspace and in the
+      # runner's `_temp` are root-owned on the host, and the runner's
+      # job-completed hook then fails a passing job. Hand both back.
+      - name: Return workspace ownership to the runner
+        if: ${{ always() }}
+        run: |
+          chown -R --reference=/__w "$GITHUB_WORKSPACE" || true
+          chown -R --reference=/__w /__w/_temp || true

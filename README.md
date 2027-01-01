@@ -86,6 +86,53 @@ needs a runner that can start a service container: a private repository on
 self-hosted runners names one with `service-runner-labels` (a JSON list).
 Public repositories always use GitHub-hosted runners.
 
+### `e2e-nightly.yml`
+One app's Playwright suite against a production build, by default on a
+throwaway Postgres. The caller owns the schedule. Run it nightly, not as a
+merge gate.
+
+```yaml
+# .github/workflows/e2e-nightly.yml in a consuming repo
+name: E2E (nightly)
+on:
+  schedule:
+    - cron: "47 8 * * *" # a minute no other nightly uses
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  e2e:
+    uses: lurking-walrus/gh-automation/.github/workflows/e2e-nightly.yml@<sha>
+    # with:
+    #   database: false         # an app with no database
+```
+
+Check context: **`e2e / End-to-end tests`**. The repository needs a `.nvmrc`
+and a `pnpm-lock.yaml`, and the app provides:
+
+- a `playwright.config.ts` that starts the built app, not the dev server, when
+  `E2E_SERVER` is `start`;
+- a suite that works against a production build: no dev-only routes, console
+  mail links or `NODE_ENV` shortcuts;
+- stand-ins for hosted services, and a database client that reaches a
+  Postgres without TLS (`?sslmode=disable` through `env` if it forces TLS).
+
+The job sets `E2E_SERVER=start`, `NEXT_PUBLIC_APP_URL=http://localhost:3000`,
+a generated `BETTER_AUTH_SECRET` and, with a database, `DATABASE_URL`.
+
+| Input | Default |
+| --- | --- |
+| `database` | `true`. `false` starts no Postgres, sets no `DATABASE_URL` and skips migrations |
+| `playwright-image` | Digest-pinned image matching `@playwright/test` (checked before the build) |
+| `migrate-command` | `pnpm exec drizzle-kit migrate` |
+| `build-command` | `pnpm exec next build` |
+| `test-command` | `pnpm exec playwright test --workers=1` |
+| `env` | Empty. Non-secret `KEY=VALUE` lines, overriding the job's own |
+| `service-runner-labels` | Empty. Private repositories only, as in `ci.yml` |
+
+There is no secrets input. In a public repository the log and the report
+(uploaded for failed runs, kept 7 days) are public.
+
 ### `auto-merge.yml`
 Turns on GitHub auto-merge (squash by default) for every non-draft,
 same-repository PR that Dependabot did not open, so a green PR lands without
