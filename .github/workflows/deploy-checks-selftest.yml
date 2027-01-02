@@ -1,0 +1,86 @@
+name: Deploy checks self-test
+
+# Proves actions/require-deploy-values and actions/check-deployed-site before
+# apps pin them: tests/deploy-checks/run-tests.sh runs their scripts against
+# input they must pass and input they must refuse, and the `use` job runs the
+# actions themselves from this commit.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/deploy-checks-selftest.yml"
+      - "actions/require-deploy-values/**"
+      - "actions/check-deployed-site/**"
+      - "scripts/deploy-checks/**"
+      - "tests/lib/**"
+      - "tests/deploy-checks/**"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/deploy-checks-selftest.yml"
+      - "actions/require-deploy-values/**"
+      - "actions/check-deployed-site/**"
+      - "scripts/deploy-checks/**"
+      - "tests/lib/**"
+      - "tests/deploy-checks/**"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    name: selftest
+    runs-on: ${{ fromJSON(vars.USE_SELF_HOSTED_RUNNER != 'false' && github.event.repository.private && '["self-hosted","Linux"]' || '["ubuntu-latest"]') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Run the deploy check tests
+        run: tests/deploy-checks/run-tests.sh
+
+  use:
+    name: use the actions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # The runner must hand the caller step's env to the action's own step.
+      - uses: ./actions/require-deploy-values
+        env:
+          FIRST_VALUE: present
+          SECOND_VALUE: present
+        with:
+          names: |
+            FIRST_VALUE
+            SECOND_VALUE
+      - uses: ./actions/require-deploy-values
+        id: empty
+        continue-on-error: true
+        env:
+          FIRST_VALUE: ""
+        with:
+          names: FIRST_VALUE
+      - name: An empty value must have failed it
+        env:
+          OUTCOME: ${{ steps.empty.outcome }}
+        run: '[ "$OUTCOME" = failure ] || { echo "::error::An empty value passed."; exit 1; }'
+
+      - name: Serve a stand-in site on this runner
+        run: |
+          mkdir -p "$RUNNER_TEMP/site/_next/static"
+          echo '<script src="/_next/static/a.js"></script>' > "$RUNNER_TEMP/site/index.html"
+          echo 'ok' > "$RUNNER_TEMP/site/_next/static/a.js"
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$RUNNER_TEMP/site" >/dev/null 2>&1 &
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 -o /dev/null http://127.0.0.1:8765/
+      - uses: ./actions/check-deployed-site
+        id: site
+        with:
+          url: http://127.0.0.1:8765/
+      - name: It must report the address it checked
+        env:
+          URL: ${{ steps.site.outputs.url }}
+        run: '[ "$URL" = http://127.0.0.1:8765 ] || { echo "::error::Wrong url output."; exit 1; }'

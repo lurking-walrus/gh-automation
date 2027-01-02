@@ -1,0 +1,20 @@
+name: Require deploy values
+description: >-
+  Fails when a named environment variable is empty, so a deploy stops before it
+  changes anything. The caller puts the values in this step's env. Names the
+  empty ones and never prints a value. Needs no token or permission.
+
+inputs:
+  names:
+    description: "Environment variable names that must have a value, separated by spaces or new lines"
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The caller step's `env:` reaches this step; only RDV_* is added here.
+    - shell: bash
+      env:
+        SCRIPTS: ${{ github.action_path }}/../../scripts/deploy-checks
+        RDV_NAMES: ${{ inputs.names }}
+      run: '"$SCRIPTS/require-deploy-values.sh"'
