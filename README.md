@@ -355,6 +355,37 @@ jobs:
 Moving a repository over: pass its current deploy pattern, unchanged, as
 `extra-deploy-pattern`, so nothing it flags today stops being flagged.
 
+### Deploy check actions
+Two steps of an SST deploy job. Both need no token or permission and no
+checkout of their own.
+
+```yaml
+      # First in the job: fail before anything changes.
+      - uses: lurking-walrus/gh-automation/actions/require-deploy-values@<sha>
+        env:
+          AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+        with:
+          names: AWS_DEPLOY_ROLE_ARN
+
+      # After the deploy.
+      - uses: lurking-walrus/gh-automation/actions/check-deployed-site@<sha>
+        id: site
+```
+
+| Action | Inputs | Outputs |
+| --- | --- | --- |
+| `actions/require-deploy-values` | `names` (required): environment variable names, separated by spaces or new lines. Put their values in the step's `env`. An empty one fails the step; only names are printed. | none |
+| `actions/check-deployed-site` | `url` (optional) | `url` |
+
+`check-deployed-site` needs `/` and one `/_next/static` asset to answer 2xx,
+and tries 6 times, 20 seconds apart. Without `url` it reads `.sst/outputs.json`,
+then the deploy output saved in `$RUNNER_TEMP/sst-deploy.txt`, so the deploy
+step must leave one of them. "Health check not run" means a proxy refused every
+request, so the site was never asked; the step still fails.
+
+The scripts live in `scripts/deploy-checks/`; `tests/deploy-checks/run-tests.sh`
+tests them and `deploy-checks-selftest.yml` uses both actions.
+
 ### `render-smoke.yml`
 Builds the app for production and runs its own `pnpm smoke` script. The list of
 routes to check stays in the app.

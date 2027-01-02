@@ -1,0 +1,26 @@
+name: Check the deployed site
+description: >-
+  After an SST deploy, fails unless / and one of its /_next/static assets answer
+  2xx, trying 6 times, 20 seconds apart. Takes the address from the url input,
+  else .sst/outputs.json, else the deploy output in $RUNNER_TEMP/sst-deploy.txt.
+  Needs no token or permission.
+
+inputs:
+  url:
+    description: "Address to check. Empty = the url output of the deploy in this job"
+    default: ""
+
+outputs:
+  url:
+    description: "The address that was checked, without a trailing slash"
+    value: ${{ steps.check.outputs.url }}
+
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      env:
+        SCRIPTS: ${{ github.action_path }}/../../scripts/deploy-checks
+        SITE_URL: ${{ inputs.url }}
+      run: '"$SCRIPTS/check-deployed-site.sh"'
