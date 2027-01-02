@@ -22,7 +22,7 @@ INPUTS = WORKFLOW[True]["workflow_call"]["inputs"]  # PyYAML reads `on:` as True
 JOB = WORKFLOW["jobs"]["migration-check"]
 STEP = "Apply the migrations to a throwaway database"
 # The step's script is kept in two places. Change both, then this hash in both.
-SCRIPT_SHA256 = "058dc4fca06f83a9dd1007a3ce7e7cf479b9170134c718078e4174e1e1e669a1"
+SCRIPT_SHA256 = "13c781f0823aee8fafececfc0ddd5136af29758d0915db5759792faed558d0c1"
 READY = all(os.environ.get(v) for v in ("DATABASE_URL", "PG_CONTAINER", "FIXTURE_NODE_MODULES"))
 
 
@@ -160,7 +160,7 @@ class Migrations(unittest.TestCase):
         self.git("commit", "-qm", "state", "--allow-empty")
 
     def check(self, seed_file=""):
-        env = dict(os.environ, SEED_FILE=seed_file, MIGRATIONS="drizzle",
+        env = dict(os.environ, SEED_FILE=seed_file, SCHEMA="src/db/schema.ts", CONFIG="drizzle.config.ts", MIGRATIONS="drizzle",
                    RUNNER_TEMP=str(self.runner_temp))
         result = subprocess.run(["bash", "-c", step(STEP)["run"]], cwd=self.repo, env=env,
                                 capture_output=True, text=True, timeout=240)

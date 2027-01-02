@@ -205,9 +205,12 @@ jobs:
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
           SEED_FILE: ${{ inputs.seed-file }}
+          SCHEMA: src/db/schema.ts
+          CONFIG: drizzle.config.ts
           MIGRATIONS: drizzle
         run: |
           set -euo pipefail
+          MIGRATIONS="${MIGRATIONS%/}"
           server="${DATABASE_URL%/postgres}"
           work="$RUNNER_TEMP/ci-migrations"
           rm -rf "$work"
@@ -277,8 +280,8 @@ jobs:
           apply ci_upgrade "$MIGRATIONS" "on a database that already had the base branch's migrations"
           echo "::endgroup::"
 
-          echo "::group::What src/db/schema.ts would generate"
-          node_modules/.bin/drizzle-kit export --config=drizzle.config.ts >"$work/schema.sql"
+          echo "::group::What $SCHEMA would generate"
+          node_modules/.bin/drizzle-kit export --config="$CONFIG" >"$work/schema.sql"
           fresh ci_reference
           # schema.ts cannot create an extension its types may need.
           sql ci_empty -At -c "SELECT format('CREATE EXTENSION IF NOT EXISTS %I;', extname) FROM pg_extension WHERE extname <> 'plpgsql'" >"$work/extensions.sql"
@@ -335,8 +338,8 @@ jobs:
                 ci_empty) from="an empty database" ;;
                 *) from="a database that already had the base branch's migrations" ;;
               esac
-              echo "::error::The migrations, applied to $from, do not give what src/db/schema.ts declares."
-              echo "Lines starting '<' are only in schema.ts, lines starting '>' only in the migrated database:"
+              echo "::error::The migrations, applied to $from, do not give what $SCHEMA declares."
+              echo "Lines starting '<' are only in $SCHEMA, lines starting '>' only in the migrated database:"
               grep '^[<>]' "$work/$database.diff"
               drift=1
             fi
